@@ -188,7 +188,10 @@ export default async function baseRoutes(app: FastifyInstance) {
     const p = req.params as z.output<typeof propParams>;
     const page = openBase(req, p.id, 'write');
     const ctx = ctxOf(req, page);
-    const prop = updateProperty(db, page.id, p.propId, req.body as z.output<typeof propertyPatch>, ctx);
+    const patch = req.body as z.output<typeof propertyPatch>;
+    const prop = updateProperty(db, page.id, p.propId, patch, ctx);
+    // Retirer des options efface leurs valeurs dans les lignes : la modification est journalisée (jamais les valeurs).
+    audit(db, req, 'base.property.update', page.id, detail(page, { propId: p.propId, fields: Object.keys(patch) }));
     changed(req, page);
     return presentProperties(ctx, propertiesOf(db, page.id)).find((x) => x.id === prop.id);
   });

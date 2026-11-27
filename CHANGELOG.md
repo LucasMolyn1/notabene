@@ -6,6 +6,9 @@ La version de référence est le champ `version` de `package.json` ; le premier 
 
 ## Non publié
 
+### Ajouté
+- **Connecteur MCP : structure des bases** : neuf nouveaux outils d'écriture (portée `write`) : `create_base` (colonnes et vues en un appel), `add_property`, `update_property`, `delete_property`, `create_view`, `update_view`, `delete_view`, `delete_rows` et `update_base_settings`. Colonnes désignées par leur nom, options par leur libellé. Même contrôle d'accès que l'API des bases ; la suppression d'une colonne ou de lignes est définitive (sans corbeille) et signalée comme destructive. Relations, cumuls, automatisations et formulaires restent dans l'interface.
+
 ## [3.20.0] - 2026-11-26
 
 ### Ajouté
