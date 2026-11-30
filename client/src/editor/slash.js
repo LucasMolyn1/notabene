@@ -166,6 +166,7 @@ const SLASH_ITEMS = [
   },
   {
     group: 'Pages', title: 'Sous-page', desc: 'Créer une page enfant et y accéder', ico: 'file', keys: 'subpage page enfant nouvelle',
+    when: (ctx) => !!ctx.createSubpage, // une page de ligne n'a pas de sous-page
     run: async (editor, range, ctx) => {
       editor.chain().focus().deleteRange(range).run();
       const id = await ctx.createSubpage?.();

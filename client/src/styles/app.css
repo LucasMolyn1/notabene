@@ -1485,6 +1485,27 @@ td.bt-cell:has(.bt-tree) { padding: 0; }
 .bt-toggle[aria-expanded='true'] svg, .tl-toggle[aria-expanded='true'] svg { transform: rotate(90deg); }
 .bt-row-more { width: 44px; text-align: center; }
 
+/* Page de contenu d'une ligne : bouton « Ouvrir » (première cellule, carte, fiche) */
+td.bt-cell.bt-has-open { padding: 0; }
+.bt-open-wrap { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.bt-open-main { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+td.bt-has-open:not(:has(.bt-cell-btn)) .bt-open-main { padding: 4px 10px; }
+.bt-open-main > .bt-cell-btn, .bt-open-main > .bt-tree { width: 100%; }
+.bt-open-row {
+  flex: none; display: inline-flex; align-items: center; gap: 4px; min-height: 24px; padding: 0 8px; margin-right: 6px;
+  border: 1px solid var(--border-strong); border-radius: 6px; background: var(--elevated); color: var(--text-2); font-size: 12px; font-weight: 500;
+  opacity: 0; transition: opacity .15s;
+}
+.bt-open-row:hover { background: var(--hover); color: var(--text); }
+.bt-open-row:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+tr:hover .bt-open-row, tr:focus-within .bt-open-row, .bt-open-row:focus-visible { opacity: 1; }
+@media (hover: none) { .bt-open-row { opacity: 1; } }
+.bt-card-open { justify-self: start; margin: 2px 0 0; opacity: 1; }
+.tl-cell-name .bt-pop-open { margin-left: 8px; }
+.cal-editor-foot { gap: 6px; }
+.row-title-hint { margin: 4px 0 8px; font-size: 13px; }
+.row-title-hint a { color: var(--accent-text); text-decoration: underline; }
+
 /* Chronologie */
 .tl { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; min-width: 0; }
 .tl-tools { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }

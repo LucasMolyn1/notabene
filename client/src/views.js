@@ -59,9 +59,13 @@ export function topbar(left, right = []) {
 
 export function crumbsFor(page) {
   const space = store.space(page.spaceId);
+  // Page de ligne : sa base est son parent (fil « Espace / Base / Ligne ») ; si la base manque au cache, son titre vient du serveur.
+  const row = page.row ?? store.rowOf(page.id);
+  const ancestors = store.ancestors(page.id);
+  if (row && !ancestors.some((a) => a.id === row.baseId)) ancestors.push({ id: row.baseId, title: row.baseTitle || '', icon: 'table' });
   const parts = [
     space && h('a', { class: 'crumb', href: spacePath(space) }, h('span', { class: 'crumb-ico' }, pageIcon(space.icon || 'folder', 14)), space.name),
-    ...store.ancestors(page.id).map((a) => h('a', { class: 'crumb', href: pagePath(a) }, a.icon && h('span', { class: 'crumb-ico' }, pageIcon(a.icon, 14)), a.title || 'Sans titre')),
+    ...ancestors.map((a) => h('a', { class: 'crumb', href: pagePath(a) }, a.icon && h('span', { class: 'crumb-ico' }, pageIcon(a.icon, 14)), a.title || 'Sans titre')),
     h('span', { class: 'crumb current' }, page.icon && h('span', { class: 'crumb-ico' }, pageIcon(page.icon, 14)), page.title || 'Sans titre'),
   ].filter(Boolean);
   return parts.flatMap((p, i) => (i ? [h('span', { class: 'crumb-sep' }, '/'), p] : [p]));
@@ -111,6 +115,10 @@ function mountPage(page) {
 
   const canWrite = session.can('write') && store.canWriteIn(page.spaceId);
   const readOnly = () => app.embed || prefs.readOnly || !canWrite;
+  // Page de ligne (contenu d'une ligne de base) : titre tenu par la ligne, droits et place de la base. Le serveur refuse
+  // permissions propres, partage public, déplacement, duplication, corbeille seule et sous-pages : ces entrées sont masquées.
+  const row = page.row ?? store.rowOf(id);
+  const baseOf = () => store.page(row.baseId) || { id: row.baseId, title: row.baseTitle || '' };
   // Co-édition : le contenu passe par Yjs ; la requête PATCH ne sert plus qu'au titre, à l'icône et à la largeur.
   const useCollab = !!session.config.collab && canWrite && !app.embed;
   let synced = !useCollab;
@@ -122,11 +130,11 @@ function mountPage(page) {
   const crumbsEl = h('nav', { class: 'crumbs', 'aria-label': 'Fil d’Ariane' });
   const presenceEl = h('div', { class: 'presence' });
   const saveEl = h('span', { class: 'save-state' });
-  const starBtn = session.user && h('button', { class: 'icon-btn star-btn', 'aria-label': 'Ajouter aux favoris', 'aria-pressed': 'false', onClick: () => A.attempt(() => store.toggleFavorite(id)) }, icon('star'));
+  const starBtn = session.user && !row ? h('button', { class: 'icon-btn star-btn', 'aria-label': 'Ajouter aux favoris', 'aria-pressed': 'false', onClick: () => A.attempt(() => store.toggleFavorite(id)) }, icon('star')) : null;
   // Sur téléphone, ces boutons quittent la barre (trop serrée) et passent dans le menu « … » (voir pageMenu).
   const watchBtn = watchButton(id);
-  const permBtn = permissionsButton(id);
-  const shareBtn = canWrite && !app.embed ? shareButton(id) : null;
+  const permBtn = row ? null : permissionsButton(id);
+  const shareBtn = canWrite && !app.embed && !row ? shareButton(id) : null;
   const modeBtn = canWrite && h('button', { class: 'btn btn-ghost btn-sm mode-btn', onClick: toggleMode });
   const moreBtn = h('button', { class: 'icon-btn', title: 'Plus d’options', onClick: (e) => pageMenu(e.currentTarget) }, icon('more'));
   const histBtn = h('button', { class: 'icon-btn', title: 'Historique des versions', onClick: async () => { await flush(); A.openHistory(id); } }, icon('history'));
@@ -136,6 +144,9 @@ function mountPage(page) {
   const addIconBtn = h('button', { class: 'add-icon', onClick: (e) => A.pickIcon(e.currentTarget, id) }, icon('smile', 15), 'Ajouter une icône');
   const titleEl = h('textarea', { class: 'page-title', rows: 1, placeholder: 'Sans titre', spellcheck: 'false', 'aria-label': 'Titre de la page', maxlength: '300' });
   titleEl.value = page.title;
+  const titleHint = row && h('p', { class: 'row-title-hint muted', id: `row-title-hint-${id}` }, 'Titre de la ligne : modifiez-le dans la base ',
+    h('a', { href: pagePath(baseOf()) }, `« ${baseOf().title || 'Sans titre'} »`), '.');
+  if (titleHint) titleEl.setAttribute('aria-describedby', titleHint.id);
   const metaEl = h('div', { class: 'page-meta' });
   const labels = labelBar(id, { initial: page.labels ?? [], canWrite: canWrite && !app.embed });
   // Statut de vérification, sous le titre (masqué sans vérification configurée et dans une intégration).
@@ -147,7 +158,7 @@ function mountPage(page) {
   // par un éditeur n'en affiche pas (rien n'est interdit, c'est un choix).
   const roNotice = !canWrite && !app.embed ? readOnlyNotice({ kind: 'page', lastEditor: page.updatedBy }) : null;
   const tocEl = h('aside', { class: 'toc', 'aria-label': 'Sommaire' });
-  const article = h('article', { class: 'page' }, h('div', { class: 'page-head' }, iconBtn, addIconBtn), titleEl, roNotice, verification?.el, readReceipt?.el, labels.el, metaEl, editorHost);
+  const article = h('article', { class: 'page' }, h('div', { class: 'page-head' }, iconBtn, addIconBtn), titleEl, titleHint, roNotice, verification?.el, readReceipt?.el, labels.el, metaEl, editorHost);
   const wrap = h('div', { class: 'page-wrap' }, article, tocEl);
   const scroller = h('div', { class: 'scroller' }, wrap);
 
@@ -274,7 +285,7 @@ function mountPage(page) {
     context: {
       navigate: (path) => A.go(path),
       open: (pid) => A.go(`/p/${pid}`),
-      createSubpage: async () => {
+      createSubpage: row ? null : async () => {
         await flush();
         const cid = await A.attempt(() => store.createPage({ spaceId: page.spaceId, parentId: id }));
         if (cid) { prefs.expanded[id] = true; savePrefs(); }
@@ -296,6 +307,7 @@ function mountPage(page) {
   // -- Titre --
   const autosize = () => { titleEl.style.height = 'auto'; titleEl.style.height = `${titleEl.scrollHeight}px`; };
   titleEl.addEventListener('input', () => {
+    if (row) return; // titre tenu par la ligne : jamais envoyé
     if (titleEl.value.includes('\n')) titleEl.value = titleEl.value.replace(/\n/g, ' ');
     autosize();
     queue({ title: titleEl.value.trim() ? titleEl.value : '' });
@@ -370,7 +382,7 @@ function mountPage(page) {
     iconBtn.hidden = !p.icon;
     addIconBtn.hidden = !!p.icon || readOnly();
     wrap.classList.toggle('full', !!p.fullWidth);
-    titleEl.readOnly = readOnly();
+    titleEl.readOnly = readOnly() || !!row;
     if (modeBtn) {
       modeBtn.replaceChildren(icon(prefs.readOnly ? 'pencil' : 'eye', 15), prefs.readOnly ? 'Éditer' : 'Lecture');
       modeBtn.title = prefs.readOnly ? 'Passer en mode édition' : 'Passer en mode lecture';
@@ -422,13 +434,13 @@ function mountPage(page) {
       { label: 'Exporter en HTML', icon: 'download', onClick: async () => { await flush(); A.exportHTML(id); } },
       { label: 'Exporter en PDF', icon: 'pdf', onClick: async () => { await flush(); A.exportPDF(id); } },
       session.user && { label: 'Exporter en ZIP', icon: 'download', onClick: async () => { await flush(); A.openZipExport({ pageId: id }); } },
-      canWrite && { label: 'Déplacer vers…', icon: 'move', onClick: async () => { await flush(); openMoveDialog(id); } },
-      canWrite && { label: 'Dupliquer', icon: 'copy', onClick: async () => { await flush(); A.duplicate(id); } },
-      canWrite && { label: 'Ajouter une sous-page', icon: 'plus', onClick: () => A.newPage(p.spaceId, id) },
-      canWrite && { label: 'Ajouter une sous-page depuis un modèle', icon: 'layers', onClick: () => A.newPageFromTemplate(p.spaceId, id) },
+      canWrite && !row && { label: 'Déplacer vers…', icon: 'move', onClick: async () => { await flush(); openMoveDialog(id); } },
+      canWrite && !row && { label: 'Dupliquer', icon: 'copy', onClick: async () => { await flush(); A.duplicate(id); } },
+      canWrite && !row && { label: 'Ajouter une sous-page', icon: 'plus', onClick: () => A.newPage(p.spaceId, id) },
+      canWrite && !row && { label: 'Ajouter une sous-page depuis un modèle', icon: 'layers', onClick: () => A.newPageFromTemplate(p.spaceId, id) },
       canWrite && { label: 'Enregistrer comme modèle', icon: 'copy', onClick: async () => { await flush(); A.saveAsTemplate(id); } },
-      canWrite && { sep: true },
-      canWrite && { label: 'Mettre à la corbeille', icon: 'trash', danger: true, onClick: () => A.trash(id) },
+      canWrite && !row && { sep: true },
+      canWrite && !row && { label: 'Mettre à la corbeille', icon: 'trash', danger: true, onClick: () => A.trash(id) },
     ], { align: 'right' });
   }
 
@@ -444,7 +456,7 @@ function mountPage(page) {
   renderMeta();
   loadBacklinks();
   requestAnimationFrame(autosize);
-  if (!page.title && !readOnly()) titleEl.focus();
+  if (!page.title && !readOnly() && !row) titleEl.focus();
 
   view = {
     kind: 'page',

@@ -50,7 +50,7 @@ export function periodOf(mode, anchor) {
  *   baseId: string, data: any, rows: any[], config: any, canWrite: boolean, titleOf: (row: any) => string,
  *   state: { cal: any },
  *   patchRow: (row: any, body: any) => Promise<boolean>, addRow: (values: any) => Promise<any>, removeRow: (row: any) => void,
- *   setConfig: (next: any) => void, announce: (text: string) => void, rowButtons?: (row: any) => HTMLElement | false,
+ *   setConfig: (next: any) => void, announce: (text: string) => void, rowButtons?: (row: any) => HTMLElement | false, openRow?: (row: any) => HTMLElement,
  * }} ctx
  */
 export function calendarEl(ctx) {
@@ -168,7 +168,8 @@ export function calendarEl(ctx) {
       openPopover(anchor, h('div', { class: 'bt-pop cal-editor', role: 'group', 'aria-label': `Détails de ${title}` },
         h('strong', null, title),
         h('p', { class: 'muted' }, d ? (d.s === d.e ? `Le ${fmtLong(d.s)}` : `Du ${fmtLong(d.s)} au ${fmtLong(d.e)}`) : 'Sans date'),
-        st && h('p', null, `${statusP.name} : ${st.name}`)), { className: 'bt-popover' });
+        st && h('p', null, `${statusP.name} : ${st.name}`),
+        ctx.openRow && h('div', { class: 'bt-pop-foot' }, ctx.openRow(row))), { className: 'bt-popover' });
       return;
     }
     const tIn = titleP.type === 'text' && h('input', { class: 'input', id: `cal-t-${uid}`, maxlength: '2000' });
@@ -210,6 +211,7 @@ export function calendarEl(ctx) {
       ctx.rowButtons?.(row) || null,
       h('div', { class: 'bt-pop-foot cal-editor-foot' },
         h('button', { class: 'btn btn-ghost btn-sm danger', type: 'button', onClick: () => { closePopover(); ctx.removeRow(row); } }, icon('trash', 14), 'Supprimer'),
+        ctx.openRow?.(row),
         h('button', { class: 'btn btn-primary btn-sm', type: 'submit' }, 'Enregistrer')));
     form.addEventListener('submit', (e) => { e.preventDefault(); save(); });
     openPopover(anchor, form, { className: 'bt-popover' });

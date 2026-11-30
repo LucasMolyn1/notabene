@@ -68,6 +68,7 @@ function ticks(scale, d0, d1) {
  *   patchRow: (row: any, body: any) => Promise<boolean>,
  *   setConfig: (next: any) => void, openSettings: () => void, announce: (text: string) => void,
  *   rowButtons?: (row: any, inPopover: boolean) => HTMLElement | false,
+ *   openRow?: (row: any) => HTMLElement,
  * }} ctx
  */
 export function timelineEl(ctx) {
@@ -266,7 +267,7 @@ export function timelineEl(ctx) {
       err,
       // Boutons de ligne (automatisations) : le clic ferme la fiche (le focus revient à la barre), le résultat est annoncé.
       ctx.rowButtons?.(row, true) || null,
-      h('div', { class: 'bt-pop-foot' }, h('button', { class: 'btn btn-primary btn-sm', type: 'submit' }, 'Enregistrer')));
+      h('div', { class: 'bt-pop-foot' }, ctx.openRow?.(row), h('button', { class: 'btn btn-primary btn-sm', type: 'submit' }, 'Enregistrer')));
     form.addEventListener('submit', (e) => { e.preventDefault(); save(); });
     openPopover(anchor, form);
     sIn.focus();
@@ -498,7 +499,8 @@ export function timelineEl(ctx) {
         const raw = rawOf(l.row);
         return h('tr', { 'data-row': l.row.id },
           h('th', { scope: 'row', class: 'bt-cell tl-cell-name' }, h('span', { class: 'tl-indent', style: { paddingLeft: `${(l.level - 1) * 16}px` } },
-            l.level > 1 && h('span', { class: 'sr-only' }, `Niveau ${l.level}, sous-élément de ${titleOf(l.parent)} : `), titleOf(l.row))),
+            l.level > 1 && h('span', { class: 'sr-only' }, `Niveau ${l.level}, sous-élément de ${titleOf(l.parent)} : `), titleOf(l.row)),
+            ctx.openRow?.(l.row)),
           groupP && h('td', { class: 'bt-cell' }, groupOf(l.row)),
           dateCell(l.row, startP, raw.s, 'start'),
           dateCell(l.row, endP ?? startP, hasEnd ? raw.e : null, 'end'),

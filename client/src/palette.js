@@ -41,6 +41,12 @@ function pathOf(page) {
     .filter(Boolean).join(' › ');
 }
 
+// Page de ligne (contenu d'une ligne de base) : contexte « dans <base> » quand la base est connue, sinon un libellé neutre.
+function rowContext(row) {
+  const base = store.page(row.baseId);
+  return base ? `Ligne dans « ${base.title || 'Sans titre'} »` : 'Ligne d’une base';
+}
+
 /**
  * @param {{ mode?: 'search' | 'pick', onPick?: (page: any) => void, onOpen?: (page: any) => void, exclude?: string, tab?: 'search' | 'ai' }} [options]
  */
@@ -107,7 +113,7 @@ export function openPalette({ mode = 'search', onPick, onOpen, exclude, tab = 's
         : !label ? []
           : text ? await store.search(text, spaceFilter, label) : await store.byLabel(label, spaceFilter);
       if (seq !== requestSeq) return;
-      results = groupBySpace(found.filter((r) => r.id !== exclude).map((r) => ({ page: store.page(r.id) || r, snippet: r.snippet, attachment: r.attachment?.name })));
+      results = groupBySpace(found.filter((r) => r.id !== exclude).map((r) => ({ page: store.page(r.id) || r, snippet: r.snippet, attachment: r.attachment?.name, row: r.row ?? null })));
     } catch {
       results = [];
     }
@@ -187,7 +193,7 @@ export function openPalette({ mode = 'search', onPick, onOpen, exclude, tab = 's
       h('span', { class: 'pal-icon' }, pageIcon(r.page.icon)),
       h('span', { class: 'pal-text' },
         h('span', { class: 'pal-title', html: highlightTitle(r.page.title || 'Sans titre', query) }),
-        h('span', { class: 'pal-path' }, pathOf(r.page)),
+        h('span', { class: 'pal-path' }, r.row ? [store.space(r.page.spaceId)?.name, rowContext(r.row)].filter(Boolean).join(' › ') : pathOf(r.page)),
         r.attachment ? h('span', { class: 'pal-path' }, `Pièce jointe : ${r.attachment}`) : null,
         r.snippet ? h('span', { class: 'pal-snippet', html: snippetHTML(r.snippet) }) : null)));
     });

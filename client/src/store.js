@@ -4,14 +4,20 @@
 import { api, listAll } from './api.js';
 
 const listeners = new Set();
-const state = { spaces: [], pages: new Map() };
+// `rowPages` : pages de ligne de base ouvertes pendant la session (contenu d'une ligne). Elles restent hors de l'arborescence
+// (barre latérale, récents, favoris), comme dans les listes du serveur, mais se lisent par store.page(id) pour leur vue.
+const state = { spaces: [], pages: new Map(), rowPages: new Map() };
 
 const emit = (evt) => { for (const fn of [...listeners]) fn(evt); };
 const byPosition = (a, b) => (a.position - b.position) || (a.createdAt - b.createdAt);
 const all = () => [...state.pages.values()];
+// Une réponse PATCH ne porte pas `row` : une page déjà connue comme page de ligne le reste.
 const setMeta = (meta) => {
   const { content: _content, ...rest } = meta;
-  state.pages.set(meta.id, { ...state.pages.get(meta.id), ...rest });
+  const isRow = !!meta.row || state.rowPages.has(meta.id);
+  const map = isRow ? state.rowPages : state.pages;
+  map.set(meta.id, { ...map.get(meta.id), ...rest });
+  if (isRow) state.pages.delete(meta.id);
 };
 
 let refreshTimer = null;
@@ -43,14 +49,16 @@ export const store = {
   /** Rôle dans l'espace (view, edit, full) ; le serveur applique le même contrôle, ceci ne fait que masquer ce qui échouerait. */
   canWriteIn: (id) => ['edit', 'full'].includes(state.spaces.find((s) => s.id === id)?.role ?? 'edit'),
   canManage: (id) => state.spaces.find((s) => s.id === id)?.role === 'full',
-  page: (id) => state.pages.get(id) || null,
+  page: (id) => state.pages.get(id) || state.rowPages.get(id) || null,
+  /** Page de ligne (contenu d'une ligne de base) : `{ baseId, rowId, baseTitle }`, sinon null. */
+  rowOf: (id) => state.rowPages.get(id)?.row ?? null,
   pagesIn: (spaceId) => all().filter((p) => p.spaceId === spaceId),
   children: (spaceId, parentId = null) => all().filter((p) => p.spaceId === spaceId && (p.parentId || null) === parentId).sort(byPosition),
 
   ancestors(id) {
     const out = [];
     const seen = new Set();
-    let p = state.pages.get(id);
+    let p = state.pages.get(id) || state.rowPages.get(id); // une page de ligne a pour parent sa base
     while (p?.parentId && !seen.has(p.parentId)) {
       seen.add(p.parentId);
       p = state.pages.get(p.parentId);
