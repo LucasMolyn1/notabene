@@ -736,7 +736,7 @@ const TOOLS: Tool[] = [
   },  // ---------- Espaces : réglages et membres (jeton administrateur portant la portée admin, comme l'API) ----------
   {
     name: 'update_space', scope: 'admin', readOnly: false, idempotent: true,
-    description: 'Modifie un espace : nom, icône (mot-clé, ex. folder), description ; visibility (private ou public : lisible de tous les comptes) et sharing (partage public par lien permis) sont réservés aux administrateurs. Seuls les champs fournis changent. Nécessite la portée admin et le rôle « full » sur l’espace.',
+    description: 'Modifie un espace : nom, icône (mot-clé, ex. folder), description ; visibility (private ou public : lisible de tous les comptes) et sharing (partage public par lien permis) sont réservés aux administrateurs. Seuls les champs fournis changent. Réservé à un compte administrateur dont le jeton porte la portée admin (un gestionnaire d’espace passe par l’interface).',
     schema: z.object({
       id: idSchema, name: z.string().trim().min(1).max(80).optional(), icon: z.string().max(16).optional(), description: z.string().max(1000).optional(),
       visibility: z.enum(['private', 'public']).optional(), sharing: z.boolean().optional(),
@@ -749,19 +749,19 @@ const TOOLS: Tool[] = [
   },
   {
     name: 'list_space_members', scope: 'admin', readOnly: true,
-    description: 'Liste les membres d’un espace (personnes et groupes) avec leur rôle : view (lecture), edit (écriture), full (gestion). Nécessite la portée admin et le rôle « full » sur l’espace.',
+    description: 'Liste les membres d’un espace (personnes et groupes) avec leur rôle : view (lecture), edit (écriture), full (gestion). Réservé à un compte administrateur dont le jeton porte la portée admin (un gestionnaire d’espace passe par l’interface).',
     schema: z.object({ id: idSchema }),
     run: async (a: { id: string }, call) => JSON.stringify((JSON.parse(ok(await call('GET', `/api/v3/spaces/${a.id}/members`))) as { items: unknown[] }).items),
   },
   {
     name: 'find_space_member_candidates', scope: 'admin', readOnly: true,
-    description: 'Cherche des personnes (deux caractères au moins) et des groupes à ajouter à un espace, pour obtenir leur identifiant ; sans query : les groupes. Dix résultats au plus. Nécessite la portée admin et le rôle « full » sur l’espace.',
+    description: 'Cherche des personnes (deux caractères au moins) et des groupes à ajouter à un espace, pour obtenir leur identifiant ; sans query : les groupes. Dix résultats au plus. Réservé à un compte administrateur dont le jeton porte la portée admin (un gestionnaire d’espace passe par l’interface).',
     schema: z.object({ id: idSchema, query: z.union([z.literal(''), z.string().trim().min(2).max(80)]).default('') }),
     run: async (a: { id: string; query: string }, call) => ok(await call('GET', `/api/v3/spaces/${a.id}/member-candidates?q=${encodeURIComponent(a.query)}`)),
   },
   {
     name: 'set_space_member', scope: 'admin', readOnly: false, idempotent: true,
-    description: 'Ajoute une personne (userId) ou un groupe (groupId) à un espace, ou change son rôle : view, edit ou full. L’accès de « Tout le monde » est réservé aux administrateurs. Change qui peut lire et écrire dans l’espace. Nécessite la portée admin et le rôle « full » sur l’espace.',
+    description: 'Ajoute une personne (userId) ou un groupe (groupId) à un espace, ou change son rôle : view, edit ou full. L’accès de « Tout le monde » est réservé aux administrateurs. Change qui peut lire et écrire dans l’espace. Réservé à un compte administrateur dont le jeton porte la portée admin (un gestionnaire d’espace passe par l’interface).',
     schema: z.object({ id: idSchema, userId: idSchema.optional(), groupId: idSchema.optional(), role: z.enum(['view', 'edit', 'full']) })
       .refine((m) => (m.userId === undefined) !== (m.groupId === undefined), 'Une personne (userId) ou un groupe (groupId), pas les deux'),
     run: async (a: { id: string; userId?: string; groupId?: string; role: 'view' | 'edit' | 'full' }, call) => {
@@ -772,7 +772,7 @@ const TOOLS: Tool[] = [
   },
   {
     name: 'remove_space_member', scope: 'admin', readOnly: false, destructive: true, idempotent: true,
-    description: 'Retire une personne (kind user) ou un groupe (kind group) d’un espace : elle perd l’accès qu’elle tenait de cet espace. Nécessite la portée admin et le rôle « full » sur l’espace.',
+    description: 'Retire une personne (kind user) ou un groupe (kind group) d’un espace : elle perd l’accès qu’elle tenait de cet espace. Réservé à un compte administrateur dont le jeton porte la portée admin (un gestionnaire d’espace passe par l’interface).',
     schema: z.object({ id: idSchema, kind: z.enum(['user', 'group']), subject: idSchema.describe('Identifiant de la personne ou du groupe') }),
     run: async (a: { id: string; kind: 'user' | 'group'; subject: string }, call) => {
       ok(await call('DELETE', `/api/v3/spaces/${a.id}/members/${a.kind}/${a.subject}`));
