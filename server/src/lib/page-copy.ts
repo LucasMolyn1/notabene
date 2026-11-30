@@ -10,6 +10,7 @@ import { HttpError } from './http.js';
 import { entriesOf, governingPage } from './page-acl.js';
 import { copyIconImage } from './page-icons.js';
 import { createPage, getPageRow, notRowPage, type PageRow } from './pages.js';
+import { newRowCopyBudget } from './row-pages.js';
 
 export const MAX_COPY_PAGES = 500;
 
@@ -40,6 +41,7 @@ export function copyTree(
   visit(sourceId, null);
 
   return db.transaction(() => {
+    const rowBudget = newRowCopyBudget();
     const created: PageRow[] = [];
     for (const { src, parent } of plan) {
       const copy = createPage(db, {
@@ -52,7 +54,7 @@ export function copyTree(
       }, userId, cloner);
       // Icône image : copiée pour la nouvelle page (la source est lisible), jamais partagée avec elle.
       copyIconImage(db, src.id, src.icon, copy.id, userId, cloner);
-      if (src.kind === 'base') copyBaseData(db, src.id, copy.id, userId, cloner);
+      if (src.kind === 'base') copyBaseData(db, src.id, copy.id, userId, cloner, rowBudget);
       created.push(copy);
       db.prepare('INSERT INTO page_acl (page_id, user_id, level) SELECT ?, user_id, level FROM page_acl WHERE page_id = ?').run(copy.id, src.id);
       db.prepare('INSERT INTO page_acl_groups (page_id, group_id, level) SELECT ?, group_id, level FROM page_acl_groups WHERE page_id = ?').run(copy.id, src.id);

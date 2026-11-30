@@ -17,7 +17,7 @@ import { HttpError, idSchema, newId } from './http.js';
 import { readersAmong } from './mentions.js';
 import { canReadPage, filterReadable, pageLevel } from './page-acl.js';
 import { createPage, getPageRow, type PageRow } from './pages.js';
-import { cloneRowPages, syncRowPageTitles } from './row-pages.js';
+import { cloneRowPages, type RowCopyBudget, syncRowPageTitles } from './row-pages.js';
 import type { AttachmentCloner } from './attachments.js';
 import { recordAssignments } from './task-assign.js';
 
@@ -1198,7 +1198,7 @@ export function createBase(db: DB, input: { spaceId: string; parentId?: string |
  * jamais reliée à une base sans que quelqu'un l'ait décidé avec les droits voulus. Une relation de la base vers elle-même est
  * reportée sur la copie (lignes et colonne miroir comprises).
  */
-export function copyBaseData(db: DB, srcId: string, dstId: string, userId: string | null, cloner?: AttachmentCloner): void {
+export function copyBaseData(db: DB, srcId: string, dstId: string, userId: string | null, cloner?: AttachmentCloner, rowBudget?: RowCopyBudget): void {
   db.transaction(() => {
     db.prepare('DELETE FROM base_properties WHERE base_id = ?').run(dstId);
     db.prepare('DELETE FROM base_views WHERE base_id = ?').run(dstId);
@@ -1266,7 +1266,7 @@ export function copyBaseData(db: DB, srcId: string, dstId: string, userId: strin
       for (const [k, v] of Object.entries(JSON.parse(t.vals) as Record<string, unknown>)) { const nk = map.get(k); if (nk) vals[nk] = v; }
       insTpl.run(newId(), dstId, t.name, JSON.stringify(vals), t.position, userId, now);
     }
-    cloneRowPages(db, srcId, dstId, rowMap, userId, cloner);
+    cloneRowPages(db, srcId, dstId, rowMap, userId, cloner, rowBudget);
     reindexBase(db, dstId);
   })();
 }

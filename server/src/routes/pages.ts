@@ -132,6 +132,7 @@ export default async function pageRoutes(app: FastifyInstance) {
     schema: { tags, summary: 'Copier une page et ses sous-pages lisibles vers un espace (la copie reste aussi restreinte que la source)', params: idParams, body: copyBody },
   }, async (req, reply) => {
     const src = loadReadablePage(db, req, (req.params as { id: string }).id);
+    if (src.row_id) throw new HttpError(409, 'Une page de ligne ne se copie pas : copiez la base');
     const body = req.body as z.output<typeof copyBody>;
     requireSpaceRole(db, req, body.spaceId, 'edit');
     if (body.parentId) assertWritableParent(db, req, body.parentId);

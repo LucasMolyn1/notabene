@@ -19,12 +19,16 @@ const MAX_TITLE = 300;
 const titleColumn = (db: DB, baseId: string) =>
   (db.prepare("SELECT id FROM base_properties WHERE base_id = ? AND type = 'text' ORDER BY position, created_at LIMIT 1").get(baseId) as { id: string } | undefined)?.id ?? null;
 
-/** Titre d'une ligne : sa cellule de première colonne Texte (bornée à la longueur d'un titre de page), sinon vide. */
+/** Titre d'une ligne : sa cellule de première colonne Texte, sur une seule ligne et bornée à la longueur d'un titre de page, sinon vide. */
 function titleOf(column: string | null, vals: string): string {
   if (!column) return '';
   const v = (JSON.parse(vals) as Record<string, unknown>)[column];
-  return typeof v === 'string' ? v.slice(0, MAX_TITLE) : '';
+  return typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, MAX_TITLE) : '';
 }
+
+/** Budget de clonage des pages de ligne pour UNE opération de copie (toutes les bases copiées comprises) : nombre de pages et volume de contenu. */
+export interface RowCopyBudget { pages: number; bytes: number }
+export const newRowCopyBudget = (): RowCopyBudget => ({ pages: 500, bytes: 20_000_000 });
 
 /** Page de ligne existante (hors corbeille ou non), ou null. La ligne doit appartenir à la base (pas d'accès croisé). */
 export const rowPageOf = (db: DB, baseId: string, rowId: string): string | null =>
@@ -76,7 +80,7 @@ export function syncRowPageTitles(db: DB, baseId: string, rowIds?: string[]): vo
  * copiés), son icône et ses pièces jointes (copieur de l'appelant : droits de lecture et quotas). Les mentions déjà notifiées
  * ne le sont pas de nouveau.
  */
-export function cloneRowPages(db: DB, srcId: string, dstId: string, rowMap: Map<string, string>, userId: string | null, cloner?: AttachmentCloner): number {
+export function cloneRowPages(db: DB, srcId: string, dstId: string, rowMap: Map<string, string>, userId: string | null, cloner?: AttachmentCloner, budget: RowCopyBudget = newRowCopyBudget()): number {
   const dst = db.prepare('SELECT space_id FROM pages WHERE id = ?').get(dstId) as { space_id: string } | undefined;
   if (!dst) return 0;
   const sources = db.prepare(
@@ -87,6 +91,9 @@ export function cloneRowPages(db: DB, srcId: string, dstId: string, rowMap: Map<
   for (const s of sources) {
     const rowId = rowMap.get(s.row_id);
     if (!rowId) continue;
+    budget.pages--;
+    budget.bytes -= s.content.length;
+    if (budget.pages < 0 || budget.bytes < 0) throw new HttpError(413, 'Trop de pages de ligne à copier');
     const copy = createPage(db, {
       spaceId: dst.space_id, parentId: dstId, title: s.title, icon: s.icon, content: stripCommentAnchors(JSON.parse(s.content) as DocNode),
     }, userId, cloner);

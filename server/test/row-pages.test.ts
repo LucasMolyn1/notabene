@@ -11,6 +11,7 @@ import { buildApp } from '../src/app.js';
 import { loadConfig } from '../src/config.js';
 import { type DB, MIGRATIONS, openDb } from '../src/db.js';
 import { canReadPage } from '../src/lib/page-acl.js';
+import { cloneRowPages } from '../src/lib/row-pages.js';
 import { hashPassword } from '../src/lib/password.js';
 import { sharedDescendants } from '../src/lib/shares.js';
 import { spaceSharePages } from '../src/lib/space-shares.js';
@@ -179,6 +180,7 @@ describe('droits hérités de la base', () => {
     expect((await call(admin, 'PUT', `/api/v3/pages/${pageId}/share`, {})).statusCode).toBe(409);
     expect((await call(admin, 'POST', `/api/v3/pages/${pageId}/move`, { parentId: null })).statusCode).toBe(409);
     expect((await call(admin, 'POST', `/api/v3/pages/${pageId}/duplicate`)).statusCode).toBe(409);
+    expect((await call(admin, 'POST', `/api/v3/pages/${pageId}/copy`, { spaceId: publicSpace() })).statusCode).toBe(409);
     expect((await call(admin, 'DELETE', `/api/v3/pages/${pageId}`)).statusCode).toBe(409);
     expect((await call(admin, 'POST', '/api/v3/pages', { spaceId: teamSpace(), parentId: pageId, title: 'Sous' })).statusCode).toBe(400);
   });
@@ -383,5 +385,24 @@ describe('MCP get_row et update_row', () => {
     expect(failed(await tool(h, 'get_row', { id: base, rowId: other.row }))).toBe(true);
     expect(failed(await tool(h, 'update_row', { id: base, rowId: other.row, content: 'x' }))).toBe(true);
     expect(db.prepare('SELECT COUNT(*) AS n FROM pages WHERE row_id IS NOT NULL').get()).toEqual({ n: 0 });
+  });
+});
+
+describe('titre sur une ligne et budget de copie', () => {
+  it('un titre de ligne à plusieurs lignes devient un titre sur une seule ligne', async () => {
+    const admin = await login('admin');
+    const { base, row } = await setup(admin, { rowTitle: 'Première\r\n  suite\tfin' });
+    const pageId = await rowPage(admin, base, row);
+    expect((await call(admin, 'GET', `/api/v3/pages/${pageId}`)).json()).toMatchObject({ title: 'Première suite fin' });
+  });
+
+  it('le clonage des pages de ligne s’arrête quand le budget de l’opération est épuisé', async () => {
+    const admin = await login('admin');
+    const { base, row } = await setup(admin);
+    await rowPage(admin, base, row);
+    const dup = (await call(admin, 'POST', '/api/v3/bases', { spaceId: teamSpace(), title: 'Cible' })).json() as { page: { id: string } };
+    const rowMap = new Map([[row, 'autre-ligne']]);
+    expect(() => cloneRowPages(db, base, dup.page.id, rowMap, 'admin', undefined, { pages: 0, bytes: 1_000_000 })).toThrow(/Trop de pages de ligne/);
+    expect(() => cloneRowPages(db, base, dup.page.id, rowMap, 'admin', undefined, { pages: 5, bytes: 1 })).toThrow(/Trop de pages de ligne/);
   });
 });
