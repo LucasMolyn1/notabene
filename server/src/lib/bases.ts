@@ -1056,7 +1056,7 @@ export function presentProperties(ctx: Ctx, props: Property[]) {
     const cfg = relationOf(p);
     const readable = readableTarget(cfg.targetId);
     const title = readable ? (ctx.db.prepare('SELECT title FROM pages WHERE id = ?').get(cfg.targetId) as { title: string } | undefined)?.title ?? null : null;
-    return { ...p, config: { targetId: cfg.targetId, targetTitle: title, backPropertyId: readable ? cfg.backPropertyId : null } };
+    return { ...p, config: { targetId: readable ? cfg.targetId : null, targetTitle: title, backPropertyId: readable ? cfg.backPropertyId : null } };
   });
 }
 

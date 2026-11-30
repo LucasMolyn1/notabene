@@ -102,6 +102,9 @@ test('calendrier : grille, clavier, glisser, ajout sur un jour, liste par date e
   const from = dayNum(day(0));
   const target = (await grid.locator(`[data-day="${from + 1}"]`).count()) ? from + 1 : from - 1;
   const evB = page.getByRole('button', { name: /^Réunion, le / });
+  // Une grille de six semaines dépasse la fenêtre : on amène la case voisine dans la vue avant de lire les coordonnées.
+  await grid.locator(`[data-day="${target}"]`).scrollIntoViewIfNeeded();
+  await evB.scrollIntoViewIfNeeded();
   const src = (await evB.boundingBox())!;
   const dst = (await grid.locator(`[data-day="${target}"]`).boundingBox())!;
   done = patched(page, p.b.id);
