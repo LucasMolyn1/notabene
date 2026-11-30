@@ -5,6 +5,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { can, type Scope } from '../auth/context.js';
 import { idSchema } from '../lib/http.js';
+import { OPTION_COLORS, ROLLUP_FNS } from '../lib/bases.js';
 
 const PROTOCOLS = ['2025-06-18', '2025-03-26', '2024-11-05'];
 
@@ -50,7 +51,7 @@ function textToDoc(text: string) {
 
 
 // ---------- Bases : colonnes et cellules désignées par leur nom, options par leur libellé ----------
-interface BaseProp { id: string; name: string; type: string; options?: { id: string; name: string; color?: string }[] }
+interface BaseProp { id: string; name: string; type: string; options?: { id: string; name: string; color?: string }[]; config?: { targetId?: string; relationId?: string; targetPropertyId?: string | null; fn?: string } }
 interface BaseRow { id: string; values: Record<string, unknown>; parentId: string | null; updatedAt: number }
 interface BaseDoc { page: { id: string; title: string; spaceId: string }; canWrite: boolean; properties: BaseProp[]; rows: BaseRow[]; views: { id: string; name: string; config: unknown }[]; settings: unknown }
 
@@ -132,18 +133,47 @@ const compare = (a: unknown, b: unknown) => {
 
 const baseInfo = (b: BaseDoc) => ({
   id: b.page.id, title: b.page.title, spaceId: b.page.spaceId, canWrite: b.canWrite, rowCount: b.rows.length,
-  properties: b.properties.map((p) => ({ id: p.id, name: p.name, type: p.type, ...(p.options?.length ? { options: p.options.map((o) => o.name) } : {}) })),
+  properties: b.properties.map((p) => ({ ...propertyOut(p), ...(p.type === 'relation' || p.type === 'rollup' ? { config: p.config } : {}) })),
   views: b.views, settings: b.settings,
 });
 
-const PROPERTY_TYPES = ['text', 'number', 'date', 'select', 'multi_select', 'status', 'checkbox', 'person', 'page_link', 'formula', 'url', 'email', 'phone', 'created_time', 'updated_time', 'created_by', 'updated_by', 'unique_id', 'date_range'] as const;
+const PROPERTY_TYPES = ['text', 'number', 'date', 'select', 'multi_select', 'status', 'checkbox', 'person', 'page_link', 'formula', 'url', 'email', 'phone', 'created_time', 'updated_time', 'created_by', 'updated_by', 'unique_id', 'date_range', 'relation', 'rollup'] as const;
+// Option : un libellé, ou { name, color } (couleur de la palette de l'interface).
+const optionIn = z.union([z.string().trim().min(1).max(40), z.object({ name: z.string().trim().min(1).max(40), color: z.enum(OPTION_COLORS).optional() }).strict()]);
 const propertyIn = z.object({
   name: z.string().trim().min(1).max(60),
-  type: z.enum(PROPERTY_TYPES).describe('Relations et cumuls : à créer dans l’interface'),
-  options: z.array(z.string().trim().min(1).max(40)).max(100).optional().describe('Libellés des options (select, multi_select, status)'),
+  type: z.enum(PROPERTY_TYPES),
+  options: z.array(optionIn).max(100).optional().describe(`Options (select, multi_select, status) : libellé, ou { name, color } avec color parmi ${OPTION_COLORS.join(', ')}`),
   formula: z.string().max(2000).optional(),
+  targetBase: idSchema.optional().describe('Relation : identifiant de la base liée (lisible par vous ; modifiable aussi si twoWay)'),
+  twoWay: z.boolean().optional().describe('Relation : crée aussi la colonne miroir dans la base liée'),
+  relation: z.string().max(80).optional().describe('Cumul : nom ou identifiant de la colonne relation de cette base'),
+  targetProperty: z.string().max(80).optional().describe('Cumul : colonne de la base liée à agréger (Nombre ; Case à cocher pour percent_checked) ; inutile pour count'),
+  fn: z.enum(ROLLUP_FNS).optional().describe('Cumul : count, sum, avg, min, max ou percent_checked'),
 });
-const optionsIn = (names: string[] | undefined) => (names ? { options: names.map((name) => ({ name })) } : {});
+type PropertyIn = z.output<typeof propertyIn>;
+const optionsIn = (opts: z.output<typeof optionIn>[] | undefined) => (opts ? { options: opts.map((o) => (typeof o === 'string' ? { name: o } : { name: o.name, ...(o.color ? { color: o.color } : {}) })) } : {});
+
+// Relation et cumul : la configuration est validée par l'API avec les droits de l'appelant sur chaque base.
+async function linkedIn(call: Call, props: BaseProp[], a: PropertyIn): Promise<Record<string, unknown>> {
+  if (a.type === 'relation') {
+    if (!a.targetBase) throw new Error('Relation : targetBase est requis');
+    return { config: { targetId: a.targetBase, ...(a.twoWay ? { twoWay: true } : {}) } };
+  }
+  if (a.type === 'rollup') {
+    if (!a.relation || !a.fn) throw new Error('Cumul : relation et fn sont requis');
+    const rel = findProp(props, a.relation);
+    if (rel.type !== 'relation' || !rel.config?.targetId) throw new Error(`« ${rel.name} » n’est pas une colonne relation`);
+    let targetPropertyId: string | null = null;
+    if (a.fn !== 'count') {
+      if (!a.targetProperty) throw new Error('Cumul : targetProperty est requis (sauf count)');
+      targetPropertyId = findProp((await readBase(call, rel.config.targetId)).properties, a.targetProperty).id;
+    }
+    return { config: { relationId: rel.id, targetPropertyId, fn: a.fn } };
+  }
+  return {};
+}
+const propertyOut = (prop: BaseProp) => ({ id: prop.id, name: prop.name, type: prop.type, ...(prop.options?.length ? { options: prop.options.map((o) => o.name), optionColors: Object.fromEntries(prop.options.map((o) => [o.name, o.color ?? 'gray'])) } : {}) });
 
 // Vue : colonnes désignées par leur nom ; les options d'un filtre par leur libellé.
 const viewIn = z.object({
@@ -228,45 +258,58 @@ const TOOLS: Tool[] = [
       properties: z.array(propertyIn).max(30).default([]),
       views: z.array(viewIn.extend({ name: z.string().trim().min(1).max(60) })).max(10).default([]),
     }),
-    run: async (a: { spaceId: string; title: string; parentId?: string; properties: z.output<typeof propertyIn>[]; views: (z.output<typeof viewIn> & { name: string })[] }, call) => {
+    run: async (a: { spaceId: string; title: string; parentId?: string; properties: PropertyIn[]; views: (z.output<typeof viewIn> & { name: string })[] }, call) => {
       const created = JSON.parse(ok(await call('POST', '/api/v3/bases', { spaceId: a.spaceId, title: a.title, ...(a.parentId ? { parentId: a.parentId } : {}) }))) as BaseDoc;
       const id = created.page.id;
       try {
         for (const [i, p] of a.properties.entries()) {
           const first = created.properties[0];
           if (i === 0 && p.type === 'text' && first) ok(await call('PATCH', `/api/v3/bases/${id}/properties/${first.id}`, { name: p.name }));
-          else ok(await call('POST', `/api/v3/bases/${id}/properties`, { name: p.name, type: p.type, ...optionsIn(p.options), ...(p.formula ? { formula: p.formula } : {}) }));
+          else ok(await call('POST', `/api/v3/bases/${id}/properties`, { name: p.name, type: p.type, ...optionsIn(p.options), ...(p.formula ? { formula: p.formula } : {}), ...(await linkedIn(call, (await readBase(call, id)).properties, p)) }));
         }
         if (a.views.length) {
           const props = (await readBase(call, id)).properties;
           for (const { name, ...v } of a.views) ok(await call('POST', `/api/v3/bases/${id}/views`, { name, config: viewConfigIn(props, v) }));
         }
       } catch (err) {
-        throw new Error(`Base créée (id ${id}) mais incomplète : ${(err as Error).message}`);
+        throw new Error(`Base créée (id ${id}) mais incomplète : ${(err as Error).message}`, { cause: err });
       }
       return JSON.stringify(baseInfo(await readBase(call, id)));
     },
   },
   {
     name: 'add_property', scope: 'write', readOnly: false,
-    description: 'Ajoute une colonne à une base (types : text, number, date, select, multi_select, status, checkbox, person, page_link, formula, url, email, phone, date_range, unique_id, created_time, updated_time, created_by, updated_by). Les relations et cumuls se créent dans l’interface. Nécessite la portée write. ' + UNTRUSTED,
+    description: 'Ajoute une colonne à une base (types : text, number, date, select, multi_select, status, checkbox, person, page_link, formula, url, email, phone, date_range, unique_id, created_time, updated_time, created_by, updated_by). Relation : type relation + targetBase (+ twoWay) ; cumul : type rollup + relation, fn, targetProperty. Couleurs d’options : { name, color }. Nécessite la portée write. ' + UNTRUSTED,
     schema: propertyIn.extend({ id: idSchema }),
-    run: async (a: z.output<typeof propertyIn> & { id: string }, call) => {
-      const prop = JSON.parse(ok(await call('POST', `/api/v3/bases/${a.id}/properties`, { name: a.name, type: a.type, ...optionsIn(a.options), ...(a.formula ? { formula: a.formula } : {}) }))) as BaseProp;
-      return JSON.stringify({ id: prop.id, name: prop.name, type: prop.type, ...(prop.options?.length ? { options: prop.options.map((o) => o.name) } : {}) });
+    run: async (a: PropertyIn & { id: string }, call) => {
+      const linked = a.type === 'rollup' ? await linkedIn(call, (await readBase(call, a.id)).properties, a) : await linkedIn(call, [], a);
+      const prop = JSON.parse(ok(await call('POST', `/api/v3/bases/${a.id}/properties`, { name: a.name, type: a.type, ...optionsIn(a.options), ...(a.formula ? { formula: a.formula } : {}), ...linked }))) as BaseProp;
+      return JSON.stringify(propertyOut(prop));
     },
   },
   {
     name: 'update_property', scope: 'write', readOnly: false, destructive: true, idempotent: true,
-    description: 'Renomme une colonne, change ses options ou sa formule. options : liste complète des libellés voulus ; un libellé déjà présent garde sa valeur dans les lignes, un libellé retiré efface cette valeur des lignes qui l’utilisaient. Nécessite la portée write. ' + UNTRUSTED,
-    schema: z.object({ id: idSchema, property: z.string().trim().min(1).max(80).describe('Nom ou identifiant de la colonne'), name: z.string().trim().min(1).max(60).optional(), options: z.array(z.string().trim().min(1).max(40)).max(100).optional(), formula: z.string().max(2000).optional() }),
-    run: async (a: { id: string; property: string; name?: string; options?: string[]; formula?: string }, call) => {
-      if (a.name === undefined && a.options === undefined && a.formula === undefined) throw new Error('Rien à modifier : fournissez name, options ou formula');
+    description: 'Renomme une colonne, change ses options ou sa formule. options : liste complète voulue (libellé, ou { name, color }) ; un libellé déjà présent garde sa valeur et sa couleur dans les lignes, un libellé retiré efface cette valeur des lignes qui l’utilisaient. Un cumul se reconfigure avec fn et targetProperty. Nécessite la portée write. ' + UNTRUSTED,
+    schema: z.object({ id: idSchema, property: z.string().trim().min(1).max(80).describe('Nom ou identifiant de la colonne'), name: z.string().trim().min(1).max(60).optional(), options: z.array(optionIn).max(100).optional(), formula: z.string().max(2000).optional(), fn: z.enum(ROLLUP_FNS).optional(), targetProperty: z.string().max(80).optional() }),
+    run: async (a: { id: string; property: string; name?: string; options?: z.output<typeof optionIn>[]; formula?: string; fn?: PropertyIn['fn']; targetProperty?: string }, call) => {
+      if (a.name === undefined && a.options === undefined && a.formula === undefined && a.fn === undefined) throw new Error('Rien à modifier : fournissez name, options, formula ou fn');
       const b = await readBase(call, a.id);
       const p = findProp(b.properties, a.property);
-      const kept = a.options?.map((name) => { const old = p.options?.find((o) => o.name.toLowerCase() === name.toLowerCase()); return old ? { id: old.id, name, ...(old.color ? { color: old.color } : {}) } : { name }; });
-      const done = JSON.parse(ok(await call('PATCH', `/api/v3/bases/${a.id}/properties/${p.id}`, { ...(a.name !== undefined ? { name: a.name } : {}), ...(kept ? { options: kept } : {}), ...(a.formula !== undefined ? { formula: a.formula } : {}) }))) as BaseProp;
-      return JSON.stringify({ id: done.id, name: done.name, type: done.type, ...(done.options?.length ? { options: done.options.map((o) => o.name) } : {}) });
+      const kept = a.options?.map((o) => {
+        const name = typeof o === 'string' ? o : o.name;
+        const color = typeof o === 'string' ? undefined : o.color;
+        const old = p.options?.find((x) => x.name.toLowerCase() === name.toLowerCase());
+        const col = color ?? old?.color;
+        return old ? { id: old.id, name, ...(col ? { color: col } : {}) } : { name, ...(col ? { color: col } : {}) };
+      });
+      let config: Record<string, unknown> = {};
+      if (a.fn !== undefined) {
+        if (p.type !== 'rollup') throw new Error('fn ne s’applique qu’à un cumul');
+        const rel = b.properties.find((x) => x.id === p.config?.relationId);
+        config = await linkedIn(call, b.properties, { name: p.name, type: 'rollup', relation: rel?.id ?? '', fn: a.fn, targetProperty: a.targetProperty } as PropertyIn);
+      }
+      const done = JSON.parse(ok(await call('PATCH', `/api/v3/bases/${a.id}/properties/${p.id}`, { ...(a.name !== undefined ? { name: a.name } : {}), ...(kept ? { options: kept } : {}), ...(a.formula !== undefined ? { formula: a.formula } : {}), ...config }))) as BaseProp;
+      return JSON.stringify(propertyOut(done));
     },
   },
   {

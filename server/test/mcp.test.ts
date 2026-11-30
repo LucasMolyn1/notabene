@@ -382,6 +382,38 @@ describe('serveur MCP : bases', () => {
     expect(failed(await tool(editor, 'delete_property', { id: made.id, property: 'Inconnue' }))).toBe(true);
   });
 
+  it('couleurs d’options, relation et cumul créés par MCP', async () => {
+    const editor = await token('editor', ['read', 'write']);
+    const space = publicSpace();
+    const cible = data(await tool(editor, 'create_base', { spaceId: space, title: 'Séances', properties: [{ name: 'Séance', type: 'text' }, { name: 'Km', type: 'number' }, { name: 'Fait', type: 'checkbox' }] })) as { id: string };
+    const made = data(await tool(editor, 'create_base', {
+      spaceId: space, title: 'Semaines',
+      properties: [
+        { name: 'Semaine', type: 'text' },
+        { name: 'Statut', type: 'status', options: [{ name: 'À faire', color: 'gray' }, { name: 'En cours', color: 'blue' }, 'Terminé'] },
+        { name: 'Séances', type: 'relation', targetBase: cible.id },
+        { name: 'Total km', type: 'rollup', relation: 'Séances', targetProperty: 'Km', fn: 'sum' },
+        { name: 'Nombre', type: 'rollup', relation: 'Séances', fn: 'count' },
+      ],
+    })) as { properties: { name: string; type: string; optionColors?: Record<string, string> }[] };
+    expect(made.properties.map((p) => p.type)).toEqual(['text', 'status', 'relation', 'rollup', 'rollup']);
+    expect(made.properties[1]!.optionColors).toEqual({ 'À faire': 'gray', 'En cours': 'blue', Terminé: 'gray' });
+    // Recoloration : la couleur est portée, les autres options gardent la leur.
+    const upd = data(await tool(editor, 'update_property', { id: (data(await tool(editor, 'list_bases', {})) as { id: string; title: string }[]).find((b) => b.title === 'Semaines')!.id, property: 'Statut', options: [{ name: 'Terminé', color: 'green' }, 'En cours', 'À faire'] })) as { optionColors: Record<string, string> };
+    expect(upd.optionColors).toEqual({ Terminé: 'green', 'En cours': 'blue', 'À faire': 'gray' });
+    expect(failed(await tool(editor, 'add_property', { id: cible.id, name: 'X', type: 'select', options: [{ name: 'a', color: 'fuchsia' }] }))).toBe(true); // hors palette
+    expect(failed(await tool(editor, 'add_property', { id: cible.id, name: 'R', type: 'relation' }))).toBe(true); // targetBase manquant
+    expect(failed(await tool(editor, 'add_property', { id: cible.id, name: 'C', type: 'rollup', relation: 'Km', fn: 'sum', targetProperty: 'Km' }))).toBe(true); // pas une relation
+  });
+
+  it('relation vers une base d’un espace illisible : refusée avec les droits du jeton', async () => {
+    const admin = await token('admin', ['read', 'write', 'admin']);
+    const editor = await token('editor', ['read', 'write']);
+    const secret = await newBase(admin, privateSpace());
+    const mine = data(await tool(editor, 'create_base', { spaceId: publicSpace(), title: 'Publique' })) as { id: string };
+    expect(failed(await tool(editor, 'add_property', { id: mine.id, name: 'Lien', type: 'relation', targetBase: secret }))).toBe(true);
+  });
+
   it('les outils de structure exigent la portée write et un espace autorisé', async () => {
     const admin = await token('admin', ['read', 'write', 'admin']);
     const reader = await token('reader', ['read']);
