@@ -6,6 +6,10 @@ La version de référence est le champ `version` de `package.json` ; le premier 
 
 ## Non publié
 
+### Ajouté
+- **Connecteur MCP : structure des bases** : neuf nouveaux outils d'écriture (portée `write`) : `create_base` (colonnes et vues en un appel), `add_property`, `update_property`, `delete_property`, `create_view`, `update_view`, `delete_view`, `delete_rows` et `update_base_settings`. Colonnes désignées par leur nom, options par leur libellé. Même contrôle d'accès que l'API des bases ; la suppression d'une colonne ou de lignes est définitive (sans corbeille) et signalée comme destructive. Relations, cumuls, automatisations et formulaires restent dans l'interface.
+- **Connecteur MCP : couleurs, relations et cumuls** : les options d'une colonne acceptent `{ "name", "color" }` (couleur de la palette de l'interface) ; `create_base`, `add_property` et `update_property` créent et reconfigurent des relations (`targetBase`, `twoWay`) et des cumuls (`relation`, `fn`, `targetProperty`). Les droits restent ceux du jeton sur chacune des bases. `get_base` renvoie `optionColors` et la configuration des relations et cumuls.
+
 ### Corrigé
 - **Image Docker** : mise à jour de `libpam`, `libzstd1` et `zlib1g` (vulnérabilités de gravité haute, correctifs Debian absents de l'image de base épinglée).
 

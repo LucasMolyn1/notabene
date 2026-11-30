@@ -345,4 +345,115 @@ describe('serveur MCP : bases', () => {
     expect(failed(await tool(limited, 'get_base', { id: base }))).toBe(true);
     expect(failed(await tool(limited, 'create_row', { id: base, values: { Tâche: 'x' } }))).toBe(true);
   });
+
+  it('crée une base complète (colonnes, vue kanban) puis modifie sa structure', async () => {
+    const editor = await token('editor', ['read', 'write']);
+    const space = (data(await tool(editor, 'list_spaces', {})) as { id: string }[])[0]!.id;
+    const made = data(await tool(editor, 'create_base', {
+      spaceId: space, title: 'Suivi tâches',
+      properties: [{ name: 'Tâche', type: 'text' }, { name: 'Échéance', type: 'date' }, { name: 'Statut', type: 'select', options: ['À faire', 'En cours', 'Fait'] }, { name: 'Où j’en suis', type: 'text' }],
+      views: [{ name: 'Kanban', type: 'kanban', groupBy: 'Statut' }],
+    })) as { id: string; properties: { name: string; type: string }[]; views: { name: string; config: { type: string } }[] };
+    expect(made.properties.map((p) => p.name)).toEqual(['Tâche', 'Échéance', 'Statut', 'Où j’en suis']); // « Nom » renommée, pas dupliquée
+    expect(made.views.map((v) => v.name)).toEqual(['Tableau', 'Kanban']);
+    expect(made.views[1]!.config.type).toBe('kanban');
+
+    const row = data(await tool(editor, 'create_row', { id: made.id, values: { Tâche: 'Peindre', Statut: 'En cours' } })) as { id: string };
+    // Options : un libellé conservé garde ses valeurs, un libellé retiré les efface.
+    await tool(editor, 'update_property', { id: made.id, property: 'Statut', options: ['À faire', 'En cours', 'Terminé'] });
+    expect((data(await tool(editor, 'query_rows', { id: made.id, filters: [{ property: 'Statut', op: 'eq', value: 'En cours' }] })) as { total: number }).total).toBe(1);
+    const added = data(await tool(editor, 'add_property', { id: made.id, name: 'Points', type: 'number' })) as { type: string };
+    expect(added.type).toBe('number');
+    expect(failed(await tool(editor, 'add_property', { id: made.id, name: 'Points', type: 'number' }))).toBe(true); // nom déjà pris
+    expect(failed(await tool(editor, 'update_property', { id: made.id, property: 'Points' }))).toBe(true); // rien à modifier
+
+    const view = data(await tool(editor, 'create_view', { id: made.id, name: 'En cours', filters: [{ property: 'Statut', op: 'eq', value: 'En cours' }], sort: [{ property: 'Échéance' }] })) as { id: string; config: { filters: { propertyId: string; value: string }[] } };
+    expect(view.config.filters[0]!.value).toMatch(/^[0-9a-f]{10}$/); // le libellé est devenu l'identifiant de l'option
+    await tool(editor, 'update_view', { id: made.id, viewId: view.id, name: 'Actives' });
+    const info = data(await tool(editor, 'get_base', { id: made.id })) as { views: { id: string; name: string; config: { filters: unknown[] } }[] };
+    expect(info.views.find((v) => v.id === view.id)).toMatchObject({ name: 'Actives', config: { filters: [expect.anything()] } }); // la config est conservée
+    await tool(editor, 'delete_view', { id: made.id, viewId: view.id });
+    expect((data(await tool(editor, 'get_base', { id: made.id })) as { views: unknown[] }).views).toHaveLength(2);
+
+    await tool(editor, 'delete_property', { id: made.id, property: 'Points' });
+    expect((data(await tool(editor, 'get_base', { id: made.id })) as { properties: unknown[] }).properties).toHaveLength(4);
+    await tool(editor, 'delete_rows', { id: made.id, rowIds: [row.id] });
+    expect((data(await tool(editor, 'query_rows', { id: made.id })) as { total: number }).total).toBe(0);
+    expect(failed(await tool(editor, 'delete_property', { id: made.id, property: 'Inconnue' }))).toBe(true);
+  });
+
+  it('couleurs d’options, relation et cumul créés par MCP', async () => {
+    const editor = await token('editor', ['read', 'write']);
+    const space = publicSpace();
+    const cible = data(await tool(editor, 'create_base', { spaceId: space, title: 'Séances', properties: [{ name: 'Séance', type: 'text' }, { name: 'Km', type: 'number' }, { name: 'Fait', type: 'checkbox' }] })) as { id: string };
+    const made = data(await tool(editor, 'create_base', {
+      spaceId: space, title: 'Semaines',
+      properties: [
+        { name: 'Semaine', type: 'text' },
+        { name: 'Statut', type: 'status', options: [{ name: 'À faire', color: 'gray' }, { name: 'En cours', color: 'blue' }, 'Terminé'] },
+        { name: 'Séances', type: 'relation', targetBase: cible.id },
+        { name: 'Total km', type: 'rollup', relation: 'Séances', targetProperty: 'Km', fn: 'sum' },
+        { name: 'Nombre', type: 'rollup', relation: 'Séances', fn: 'count' },
+      ],
+    })) as { properties: { name: string; type: string; optionColors?: Record<string, string> }[] };
+    expect(made.properties.map((p) => p.type)).toEqual(['text', 'status', 'relation', 'rollup', 'rollup']);
+    expect(made.properties[1]!.optionColors).toEqual({ 'À faire': 'gray', 'En cours': 'blue', Terminé: 'gray' });
+    // Recoloration : la couleur est portée, les autres options gardent la leur.
+    const upd = data(await tool(editor, 'update_property', { id: (data(await tool(editor, 'list_bases', {})) as { id: string; title: string }[]).find((b) => b.title === 'Semaines')!.id, property: 'Statut', options: [{ name: 'Terminé', color: 'green' }, 'En cours', 'À faire'] })) as { optionColors: Record<string, string> };
+    expect(upd.optionColors).toEqual({ Terminé: 'green', 'En cours': 'blue', 'À faire': 'gray' });
+    expect(failed(await tool(editor, 'add_property', { id: cible.id, name: 'X', type: 'select', options: [{ name: 'a', color: 'fuchsia' }] }))).toBe(true); // hors palette
+    expect(failed(await tool(editor, 'add_property', { id: cible.id, name: 'R', type: 'relation' }))).toBe(true); // targetBase manquant
+    expect(failed(await tool(editor, 'add_property', { id: cible.id, name: 'C', type: 'rollup', relation: 'Km', fn: 'sum', targetProperty: 'Km' }))).toBe(true); // pas une relation
+  });
+
+  it('relation vers une base d’un espace illisible : refusée avec les droits du jeton', async () => {
+    const admin = await token('admin', ['read', 'write', 'admin']);
+    const editor = await token('editor', ['read', 'write']);
+    const secret = await newBase(admin, privateSpace());
+    const mine = data(await tool(editor, 'create_base', { spaceId: publicSpace(), title: 'Publique' })) as { id: string };
+    expect(failed(await tool(editor, 'add_property', { id: mine.id, name: 'Lien', type: 'relation', targetBase: secret }))).toBe(true);
+  });
+
+  it('les outils de structure exigent la portée write et un espace autorisé', async () => {
+    const admin = await token('admin', ['read', 'write', 'admin']);
+    const reader = await token('reader', ['read']);
+    const editor = await token('editor', ['read', 'write']);
+    const names = ['create_base', 'add_property', 'update_property', 'delete_property', 'create_view', 'update_view', 'delete_view', 'delete_rows', 'update_base_settings'];
+    const readerNames = (await call(reader, rpc('tools/list'))).json().result.tools.map((t: { name: string }) => t.name);
+    const editorNames = (await call(editor, rpc('tools/list'))).json().result.tools.map((t: { name: string }) => t.name);
+    for (const n of names) { expect(readerNames).not.toContain(n); expect(editorNames).toContain(n); }
+
+    const space = privateSpace();
+    const base = await newBase(admin, space);
+    const row = data(await tool(admin, 'create_row', { id: base, values: { Tâche: 'Secret' } })) as { id: string };
+    expect((await tool(reader, 'delete_rows', { id: base, rowIds: [row.id] })).error?.code).toBe(-32602);
+    for (const [name, args] of [
+      ['create_base', { spaceId: space, title: 'Intrus' }], ['add_property', { id: base, name: 'X', type: 'text' }], ['delete_property', { id: base, property: 'Tâche' }],
+      ['create_view', { id: base, name: 'X' }], ['delete_rows', { id: base, rowIds: [row.id] }], ['update_base_settings', { id: base, subitems: true }],
+    ] as const) expect(failed(await tool(editor, name, args)), name).toBe(true);
+    const info = data(await tool(admin, 'get_base', { id: base })) as { properties: unknown[]; rowCount: number };
+    expect(info.properties).toHaveLength(5);
+    expect(info.rowCount).toBe(1);
+  });
+
+  it('create_base respecte le périmètre du jeton et refuse un parent d’un autre espace', async () => {
+    const admin = await token('admin', ['read', 'write', 'admin']);
+    const open = publicSpace();
+    const other = privateSpace();
+    const limited = await token('admin', ['read', 'write'], [other]);
+    expect(failed(await tool(limited, 'create_base', { spaceId: open, title: 'Hors périmètre' }))).toBe(true);
+    const parent = data(await tool(admin, 'create_page', { spaceId: other, title: 'Parent privé' })) as { id: string };
+    expect(failed(await tool(admin, 'create_base', { spaceId: open, title: 'Mauvais parent', parentId: parent.id }))).toBe(true);
+    expect(data(await tool(admin, 'create_base', { spaceId: other, title: 'Dans le bon espace', parentId: parent.id }))).toHaveProperty('id');
+  });
+
+  it('refuse un nom de colonne qui est l’identifiant d’une autre colonne', async () => {
+    const admin = await token('admin', ['read', 'write', 'admin']);
+    const base = await newBase(admin, publicSpace());
+    const info = data(await tool(admin, 'get_base', { id: base })) as { properties: { id: string; name: string }[] };
+    const victim = info.properties.find((p) => p.name === 'Points')!;
+    await tool(admin, 'update_property', { id: base, property: 'Échéance', name: victim.id });
+    expect(failed(await tool(admin, 'delete_property', { id: base, property: victim.id }))).toBe(true);
+    expect((data(await tool(admin, 'get_base', { id: base })) as { properties: unknown[] }).properties).toHaveLength(5);
+  });
 });
