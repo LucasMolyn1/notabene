@@ -382,6 +382,68 @@ describe('serveur MCP : bases', () => {
     expect(failed(await tool(editor, 'delete_property', { id: made.id, property: 'Inconnue' }))).toBe(true);
   });
 
+  it('Markdown des pages : encadrés, liens internes et base intégrée, dans les deux sens', async () => {
+    const editor = await token('editor', ['read', 'write']);
+    const space = publicSpace();
+    const cible = data(await tool(editor, 'create_page', { spaceId: space, title: 'Page cible Lot B', text: 'Contenu cible' })) as { id: string };
+    const base = data(await tool(editor, 'create_base', { spaceId: space, title: 'Base du lot B', views: [{ name: 'Kanban', type: 'table' }] })) as { id: string; views: { id: string }[] };
+    const view = base.views[1]!.id;
+    const md = [
+      '# Titre', '', '> [!WARNING]', '> Attention au gel', '', '> [!NOTE]', '> Un simple rappel', '',
+      'Voir [[Page cible Lot B]] et [le même lien](/p/' + cible.id + ').', '', '`[[pas un lien]]`', '',
+      `::base{id=${base.id} view=${view}}`, '', `::base{id=${base.id}}`, '', 'Fin',
+    ].join('\n');
+    const made = data(await tool(editor, 'create_page', { spaceId: space, title: 'Page Markdown Lot B', text: md })) as { id: string; warnings?: string[] };
+    expect(made.warnings).toBeUndefined();
+
+    // Stocké comme blocs de l'éditeur, pas comme texte.
+    const stored = ((await rest(editor, 'GET', `/api/v3/pages/${made.id}`)).json() as { content: { content: { type: string; attrs?: Record<string, unknown>; content?: { type: string; attrs?: { id: string } }[] }[] } }).content.content;
+    expect(stored.filter((n) => n.type === 'callout').map((n) => n.attrs?.type)).toEqual(['warning', 'info']);
+    expect(stored.filter((n) => n.type === 'baseBlock').map((n) => n.attrs)).toEqual([{ id: base.id, view }, { id: base.id, view: null }]);
+    expect(stored.flatMap((n) => n.content ?? []).filter((n) => n.type === 'pageLink').map((n) => n.attrs?.id)).toEqual([cible.id, cible.id]);
+
+    // Relu : les mêmes constructions en Markdown.
+    const back = (await tool(editor, 'get_page', { id: made.id })).result!.content[0]!.text;
+    expect(back).toContain('> [!WARNING]\n> Attention au gel');
+    expect(back).toContain('> [!NOTE]');
+    expect(back).toContain(`[Page cible Lot B](/p/${cible.id})`);
+    expect(back).toContain(`::base{id=${base.id} view=${view}}`);
+    expect(back).toContain(`::base{id=${base.id}}`);
+    expect(back).toContain('[[pas un lien]]'); // code en ligne : jamais résolu
+
+    // update_page en ajout passe par la même conversion.
+    const more = data(await tool(editor, 'update_page', { id: made.id, text: '> [!TIP]\n> Ajouté' })) as { warnings?: string[] };
+    expect(more.warnings).toBeUndefined();
+    expect((await tool(editor, 'get_page', { id: made.id })).result!.content[0]!.text).toContain('> [!TIP]');
+  });
+
+  it('Markdown des pages : ce qui ne se résout pas reste du texte et est signalé, sans rien révéler', async () => {
+    const admin = await token('admin', ['read', 'write', 'admin']);
+    const editor = await token('editor', ['read', 'write']);
+    const space = publicSpace();
+    const secretSpace = privateSpace();
+    const secretPage = (await rest(admin, 'POST', '/api/v3/pages', { spaceId: secretSpace, title: 'Page secrète Lot B' })).json() as { id: string };
+    const secretBase = await newBase(admin, secretSpace);
+    const mine = data(await tool(editor, 'create_base', { spaceId: space, title: 'Ma base Lot B' })) as { id: string };
+    const md = [`[[Page secrète Lot B]] [[Inconnue Lot B]] [x](/p/${secretPage.id})`, '', `::base{id=${secretBase}}`, '', `::base{id=${mine.id} view=zzzzzzzz}`].join('\n');
+    const made = data(await tool(editor, 'create_page', { spaceId: space, title: 'Page avertissements', text: md })) as { id: string; warnings: string[] };
+    expect(made.warnings).toHaveLength(5);
+    const stored = ((await rest(editor, 'GET', `/api/v3/pages/${made.id}`)).json() as { content: { content: { type: string; content?: { type: string }[] }[] } }).content.content;
+    expect(stored.some((n) => n.type === 'baseBlock')).toBe(false);
+    expect(stored.flatMap((n) => n.content ?? []).some((n) => n.type === 'pageLink')).toBe(false);
+    // Page illisible et page inexistante : même message, rien ne distingue l'une de l'autre.
+    expect(made.warnings.slice(0, 2).map((w) => w.replace(/\[\[.*?\]\]/, ''))).toEqual([' : page introuvable ou illisible', ' : page introuvable ou illisible']);
+    expect(JSON.stringify(made.warnings)).not.toContain('Suivi'); // jamais le titre ou le contenu d'une base illisible
+  });
+
+  it('Markdown des pages : une ligne ::base interminable ne bloque pas le serveur', async () => {
+    const editor = await token('editor', ['read', 'write']);
+    const t0 = Date.now();
+    const made = data(await tool(editor, 'create_page', { spaceId: publicSpace(), title: 'Page piégée', text: `::base{${'a'.repeat(40_000)}}\n\n::base{id=${'a'.repeat(40_000)}}\n\nfin` })) as { id: string };
+    expect(made.id).toBeTruthy();
+    expect(Date.now() - t0).toBeLessThan(800);
+  });
+
   it('couleurs d’options, relation et cumul créés par MCP', async () => {
     const editor = await token('editor', ['read', 'write']);
     const space = publicSpace();
