@@ -228,6 +228,25 @@ export async function showBase(initial) {
   }
   const commit = (row, p, value) => patchRow(row, { values: { [p.id]: value } });
 
+  // ---- Page de contenu d'une ligne : créée à la demande par qui peut écrire, seulement lue sinon ----
+  const opening = new Set(); // lignes en cours d'ouverture, pour ignorer un double clic
+  async function openRow(row) {
+    if (opening.has(row.id)) return;
+    opening.add(row.id);
+    try {
+      const path = `/bases/${id}/rows/${row.id}/page`;
+      const { pageId } = canWrite() ? await api.post(path) : await api.get(path);
+      if (destroyed) return;
+      if (pageId) A.go(`/p/${pageId}`);
+      else toast('Cette ligne n’a pas encore de page de contenu.');
+    } catch (err) { fail(err); } finally { opening.delete(row.id); }
+  }
+  /** Bouton « Ouvrir » d'une ligne (texte visible repris dans le libellé accessible). */
+  const openBtn = (row, cls = 'bt-open-row') => h('button', {
+    class: cls, type: 'button', 'aria-label': `Ouvrir la page de ${titleOf(row)}`, title: 'Ouvrir la page de contenu de la ligne',
+    onClick: (e) => { e.stopPropagation(); closePopover(); openRow(row); },
+  }, icon('file', 13), 'Ouvrir');
+
   // ---- Boutons de ligne (automatisations) : visibles et utilisables par qui peut modifier la base, avec ses propres droits ----
   const rowButtons = () => (canWrite() && Array.isArray(data.buttons) ? data.buttons : []);
   const running = new Set(); // boutons en cours (ligne et bouton), pour ignorer un double clic
@@ -507,6 +526,13 @@ export async function showBase(initial) {
       return wrap(td, btn);
     }
     return wrap(td, prefix ? h('span', { class: 'bt-tree-text' }, content ?? '') : content ?? '');
+  }
+
+  /** Première cellule d'une ligne : son contenu, puis le bouton « Ouvrir » (page de contenu de la ligne). */
+  function withOpen(td, row) {
+    td.classList.add('bt-has-open');
+    td.replaceChildren(h('div', { class: 'bt-open-wrap' }, h('div', { class: 'bt-open-main' }, ...td.childNodes), openBtn(row)));
+    return td;
   }
 
   /** Cellule « Bloqué par » (réglage Dépendances de la base). */
@@ -911,6 +937,7 @@ export async function showBase(initial) {
           const shown = display(p, row.values[p.id]);
           return shown && h('div', { class: 'bt-card-field' }, h('span', { class: 'muted' }, `${p.name} : `), shown);
         }),
+        openBtn(row, 'bt-open-row bt-card-open'),
         canWrite() && h('button', {
           class: 'icon-btn bt-card-menu', 'aria-label': `Actions de la carte ${title}`, title: 'Déplacer ou supprimer',
           onClick: (e) => openMenu(e.currentTarget, [
@@ -1210,7 +1237,7 @@ export async function showBase(initial) {
     };
     const shownRows = lines.slice(0, shown);
     const tbody = h('tbody', null, shownRows.map((l) => h('tr', { 'data-row': l.row.id },
-      cols.map((p, i) => cellEl(l.row, p, i === 0 ? treePrefix(l) : null)),
+      cols.map((p, i) => (i === 0 ? withOpen(cellEl(l.row, p, treePrefix(l)), l.row) : cellEl(l.row, p))),
       deps && blockedCell(l.row),
       rowButtons().length > 0 && h('td', { class: 'bt-cell bt-t-buttons' }, buttonsEl(l.row)),
       canWrite() && h('td', { class: 'bt-cell bt-row-more' }, h('button', {
@@ -1219,8 +1246,8 @@ export async function showBase(initial) {
       canWrite() && h('td', { class: 'bt-cell bt-row-actions' }, h('button', { class: 'icon-btn', 'aria-label': 'Supprimer la ligne', title: 'Supprimer la ligne', onClick: () => removeRow(l.row) }, icon('trash', 14))))));
 
     const mainEl = c.type === 'kanban' ? boardEl(c, rows)
-      : c.type === 'timeline' ? timelineEl({ data, rows, config: c, canWrite: canWrite(), titleOf, state: tree, patchRow, setConfig, openSettings, announce, rowButtons: (row, inPopover) => buttonsEl(row, inPopover ? 'tl-buttons' : '', inPopover ? closePopover : null) })
-        : c.type === 'calendar' ? calendarEl({ baseId: id, data, rows, config: c, canWrite: canWrite(), titleOf, state: tree, patchRow, addRow, removeRow, setConfig, announce, rowButtons: (row) => buttonsEl(row, 'cal-buttons', closePopover) })
+      : c.type === 'timeline' ? timelineEl({ data, rows, config: c, canWrite: canWrite(), titleOf, state: tree, patchRow, setConfig, openSettings, announce, openRow: (row) => openBtn(row, 'btn btn-ghost btn-sm bt-pop-open'), rowButtons: (row, inPopover) => buttonsEl(row, inPopover ? 'tl-buttons' : '', inPopover ? closePopover : null) })
+        : c.type === 'calendar' ? calendarEl({ baseId: id, data, rows, config: c, canWrite: canWrite(), titleOf, state: tree, patchRow, addRow, removeRow, setConfig, announce, openRow: (row) => openBtn(row, 'btn btn-ghost btn-sm bt-pop-open'), rowButtons: (row) => buttonsEl(row, 'cal-buttons', closePopover) })
         : c.type === 'chart' ? chartEl({ baseId: id, viewId: view().id, data, config: c, canWrite: canWrite(), state: tree, stamp: loadSeq, setConfig, whenSaved, announce })
         : h('div', { class: 'bt-scroll' }, h('table', { class: 'bt-table', 'aria-label': 'Lignes de la base', 'aria-rowcount': String(lines.length + 1) }, head, tbody));
     // Tableau et Kanban : cadre qui signale un débordement horizontal (ombre sur le bord concerné, voir watchOverflow).

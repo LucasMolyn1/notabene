@@ -17,6 +17,8 @@ import { HttpError, idSchema, newId } from './http.js';
 import { readersAmong } from './mentions.js';
 import { canReadPage, filterReadable, pageLevel } from './page-acl.js';
 import { createPage, getPageRow, type PageRow } from './pages.js';
+import { cloneRowPages, type RowCopyBudget, syncRowPageTitles } from './row-pages.js';
+import type { AttachmentCloner } from './attachments.js';
 import { recordAssignments } from './task-assign.js';
 
 export const MAX_PROPERTIES = 50;
@@ -407,6 +409,8 @@ export function removeProperty(db: DB, baseId: string, id: string, touched?: Set
     db.prepare('DELETE FROM base_properties WHERE id = ?').run(id);
     rewriteRows(db, baseId, (vals) => vals.delete(id));
     rewriteTemplates(db, baseId, (vals) => vals.delete(id));
+    // La colonne titre a pu changer (première colonne Texte) : titres des pages de ligne recopiés.
+    if (removed.type === 'text') syncRowPageTitles(db, baseId);
     // Les vues ne gardent aucune référence à une colonne qui n'existe plus.
     for (const v of viewsOf(db, baseId)) {
       const c = v.config;
@@ -776,6 +780,8 @@ export function patchRow(ctx: Ctx, rowId: string, patch: Record<string, unknown>
     assertRoom(db, baseId, Math.max(0, JSON.stringify(vals).length - row.vals.length));
     db.prepare('UPDATE base_rows SET vals = ?, updated_by = ?, updated_at = ? WHERE id = ?').run(JSON.stringify(vals), userId, Date.now(), rowId);
     recordAssignments(db, baseId, rowId, props, before, vals, userId);
+    // Titre de la page de ligne : celui de la ligne (routes, automatisations, toute écriture qui passe par ici).
+    syncRowPageTitles(db, baseId, [rowId]);
     return db.prepare('SELECT * FROM base_rows WHERE id = ?').get(rowId) as RowRow;
   })();
 }
@@ -1186,12 +1192,13 @@ export function createBase(db: DB, input: { spaceId: string; parentId?: string |
 }
 
 /**
- * Copie colonnes, lignes, vues, sous-éléments, dépendances et réglages d'une base vers une autre (vide). Les cellules « personne »
+ * Copie colonnes, lignes, vues, sous-éléments, dépendances, réglages et pages de ligne d'une base vers une autre (vide). Les
+ * pages de ligne sont reclonées pour les nouvelles lignes (voir cloneRowPages ; `cloner` copie leurs pièces jointes). Les cellules « personne »
  * et « page » gardent leur identifiant. Une relation vers une AUTRE base n'est pas copiée (ni ses cumuls) : la copie ne reste
  * jamais reliée à une base sans que quelqu'un l'ait décidé avec les droits voulus. Une relation de la base vers elle-même est
  * reportée sur la copie (lignes et colonne miroir comprises).
  */
-export function copyBaseData(db: DB, srcId: string, dstId: string, userId: string | null): void {
+export function copyBaseData(db: DB, srcId: string, dstId: string, userId: string | null, cloner?: AttachmentCloner, rowBudget?: RowCopyBudget): void {
   db.transaction(() => {
     db.prepare('DELETE FROM base_properties WHERE base_id = ?').run(dstId);
     db.prepare('DELETE FROM base_views WHERE base_id = ?').run(dstId);
@@ -1259,6 +1266,7 @@ export function copyBaseData(db: DB, srcId: string, dstId: string, userId: strin
       for (const [k, v] of Object.entries(JSON.parse(t.vals) as Record<string, unknown>)) { const nk = map.get(k); if (nk) vals[nk] = v; }
       insTpl.run(newId(), dstId, t.name, JSON.stringify(vals), t.position, userId, now);
     }
+    cloneRowPages(db, srcId, dstId, rowMap, userId, cloner, rowBudget);
     reindexBase(db, dstId);
   })();
 }

@@ -28,6 +28,7 @@ import { canWritePage } from '../lib/page-acl.js';
 import { inPersonalSpace } from '../lib/personal-spaces.js';
 import { toMeta, type PageRow } from '../lib/pages.js';
 import { restrictionKey, sharingEnabled } from '../lib/shares.js';
+import { assertRowOf, ensureRowPage, rowPageOf } from '../lib/row-pages.js';
 
 const propertyName = cleanName(60);
 const viewName = cleanName(60);
@@ -270,6 +271,24 @@ export default async function baseRoutes(app: FastifyInstance) {
       changedOthers(req, ctx);
     }
     return { deleted: n };
+  });
+
+  // ----- Page de ligne -----
+  // Contenu d'une ligne : page cachée sous la base (lib/row-pages.ts), lue et modifiée ensuite par les routes des pages (droits de
+  // la base par héritage). Lecture : droit de lecture sur la base ; création : droit d'écriture. La ligne doit être de cette base.
+  app.get('/bases/:id/rows/:rowId/page', { schema: { tags, summary: 'Page de contenu d’une ligne (null si elle n’a pas encore été créée)', params: rowParams } }, async (req) => {
+    const p = req.params as z.output<typeof rowParams>;
+    const page = openBase(req, p.id, 'read');
+    assertRowOf(db, page.id, p.rowId);
+    return { pageId: rowPageOf(db, page.id, p.rowId) };
+  });
+
+  app.post('/bases/:id/rows/:rowId/page', { ...write, schema: { tags, summary: 'Créer la page de contenu d’une ligne si besoin (idempotent) et rendre son identifiant', params: rowParams } }, async (req, reply) => {
+    const p = req.params as z.output<typeof rowParams>;
+    const page = openBase(req, p.id, 'write');
+    const { id, created } = ensureRowPage(db, page, p.rowId, userId(req));
+    if (created) audit(db, req, 'base.row.page', page.id, detail(page, { rowId: p.rowId, pageId: id }));
+    return reply.status(created ? 201 : 200).send({ pageId: id });
   });
 
   // ----- Modèles de ligne -----

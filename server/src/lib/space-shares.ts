@@ -128,7 +128,7 @@ export function activeSpaceShare(db: DB, token: string, now = Date.now()): { sha
  * Ordre par profondeur : un parent précède toujours ses enfants, donc une troncature ne laisse aucune page orpheline.
  */
 export function spaceSharePages(db: DB, spaceId: string): SpaceTreeItem[] {
-  const open = `p.kind = 'doc' AND p.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM page_acl a WHERE a.page_id = p.id) AND NOT EXISTS (SELECT 1 FROM page_acl_groups g WHERE g.page_id = p.id)`;
+  const open = `p.kind = 'doc' AND p.row_id IS NULL AND p.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM page_acl a WHERE a.page_id = p.id) AND NOT EXISTS (SELECT 1 FROM page_acl_groups g WHERE g.page_id = p.id)`;
   return db.prepare(
     `WITH RECURSIVE sub(id, depth) AS (
        SELECT p.id, 0 FROM pages p WHERE p.space_id = ? AND p.parent_id IS NULL AND ${open}

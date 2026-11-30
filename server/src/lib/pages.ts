@@ -30,12 +30,25 @@ export interface PageRow {
   deleted_at: number | null;
   trash_root: string | null;
   kind: 'doc' | 'base';
+  /** Ligne de base dont cette page est le contenu (page de ligne, cachée des listes) ; null pour une page ordinaire. */
+  row_id: string | null;
   updated_by_name?: string | null;
+  /** Titre de la base (page parente) d'une page de ligne, lu par getPageRow. */
+  base_title?: string | null;
 }
+
+/**
+ * Fragment SQL des listes de pages : écarte les pages de ligne (contenu d'une ligne de base, rangé sous la base). Elles ne
+ * s'ouvrent que par leur ligne ou par leur identifiant ; la recherche plein texte les garde (résultat avec `row`).
+ * `alias` : alias de la table pages dans la requête (constante du code, jamais une entrée).
+ */
+export const notRowPage = (alias = '') => `${alias ? `${alias}.` : ''}row_id IS NULL`;
 
 export const getPageRow = (db: DB, id: string) =>
   db.prepare(
-    `SELECT p.*, u.name AS updated_by_name FROM pages p LEFT JOIN users u ON u.id = p.updated_by WHERE p.id = ?`,
+    `SELECT p.*, u.name AS updated_by_name,
+            CASE WHEN p.row_id IS NOT NULL THEN (SELECT b.title FROM pages b WHERE b.id = p.parent_id) END AS base_title
+     FROM pages p LEFT JOIN users u ON u.id = p.updated_by WHERE p.id = ?`,
   ).get(id) as PageRow | undefined;
 
 export function toMeta(row: PageRow, favorite = false) {
@@ -59,8 +72,11 @@ export function toMeta(row: PageRow, favorite = false) {
   };
 }
 
+// `row` : pour une page de ligne, la base et la ligne qu'elle complète (fil d'Ariane du client). La page n'est lisible que si
+// la base l'est (droits hérités par la chaîne des parents, pas de permission propre) : le titre de la base peut être rendu.
 export const toPage = (row: PageRow, favorite = false) => ({
   ...toMeta(row, favorite),
+  row: row.row_id && row.parent_id ? { baseId: row.parent_id, rowId: row.row_id, baseTitle: row.base_title ?? '' } : null,
   content: JSON.parse(row.content) as DocNode,
 });
 
@@ -71,9 +87,10 @@ export function listPages(db: DB, spaceIds: string[], userId: string | null, { t
   // Métadonnées seulement : ni le contenu JSON ni le texte complet ne sont lus (200 caractères d'extrait suffisent).
   const rows = db.prepare(
     `SELECT p.seq, p.id, p.space_id, p.parent_id, p.position, p.title, p.icon, '' AS content, substr(p.text, 1, 200) AS text,
-            p.full_width, p.version, p.created_at, p.created_by, p.updated_at, p.updated_by, p.deleted_at, p.trash_root, p.kind,
+            p.full_width, p.version, p.created_at, p.created_by, p.updated_at, p.updated_by, p.deleted_at, p.trash_root, p.kind, p.row_id,
             u.name AS updated_by_name FROM pages p LEFT JOIN users u ON u.id = p.updated_by
-     WHERE p.space_id IN (SELECT value FROM json_each(?)) AND ${trashed ? 'p.deleted_at IS NOT NULL AND p.trash_root = p.id' : 'p.deleted_at IS NULL'}
+     WHERE p.space_id IN (SELECT value FROM json_each(?)) AND ${notRowPage('p')}
+       AND ${trashed ? 'p.deleted_at IS NOT NULL AND p.trash_root = p.id' : 'p.deleted_at IS NULL'}
      ORDER BY p.space_id, p.parent_id, p.position, p.created_at`,
   ).all(JSON.stringify(spaceIds)) as PageRow[];
   const favs = favoritesOf(db, userId);
@@ -85,7 +102,7 @@ export const isFavorite = (db: DB, userId: string | null, pageId: string) =>
 
 function siblings(db: DB, spaceId: string, parentId: string | null, excludeId?: string) {
   return (db.prepare(
-    `SELECT id, position FROM pages WHERE space_id = ? AND parent_id IS ? AND deleted_at IS NULL ORDER BY position, created_at`,
+    `SELECT id, position FROM pages WHERE space_id = ? AND parent_id IS ? AND deleted_at IS NULL AND ${notRowPage()} ORDER BY position, created_at`,
   ).all(spaceId, parentId) as { id: string; position: number }[]).filter((s) => s.id !== excludeId);
 }
 
@@ -101,6 +118,8 @@ function assertParent(db: DB, spaceId: string, parentId: string | null, movingId
   const parent = getPageRow(db, parentId);
   if (!parent || parent.deleted_at) throw new HttpError(400, 'Page parente introuvable');
   if (parent.space_id !== spaceId) throw new HttpError(400, 'La page parente appartient à un autre espace');
+  // Une page de ligne n'a pas de sous-page : celle-ci serait absente de l'arborescence.
+  if (parent.row_id) throw new HttpError(400, 'Une page de ligne n’a pas de sous-page');
   if (movingId && (parentId === movingId || descendantIds(db, movingId).includes(parentId))) {
     throw new HttpError(400, 'Impossible de déplacer une page dans l’une de ses sous-pages');
   }
@@ -192,7 +211,8 @@ export function updatePage(db: DB, id: string, input: UpdatePageInput, userId: s
     // Le texte d'une base vient de ses cellules : le contenu d'éditeur n'a pas de sens pour elle.
     if (current.kind === 'base' && input.content !== undefined) throw new HttpError(422, 'Le contenu d’une base se modifie par ses lignes');
     const next = { ...current };
-    if (input.title !== undefined) next.title = input.title;
+    // Le titre d'une page de ligne suit la ligne (sens ligne vers page seulement) : un titre reçu est ignoré.
+    if (input.title !== undefined && !current.row_id) next.title = input.title;
     if (input.icon !== undefined) {
       // Icône image : seulement celle de cette page. L'image que l'icône ne désigne plus est retirée.
       assertIconForPage(db, id, input.icon);
@@ -239,6 +259,7 @@ export function movePage(db: DB, id: string, input: { parentId: string | null; i
   return db.transaction(() => {
     const page = getPageRow(db, id);
     if (!page || page.deleted_at) throw new HttpError(404, 'Page introuvable');
+    if (page.row_id) throw new HttpError(409, 'Une page de ligne reste sous sa base');
     const spaceId = input.spaceId ?? (input.parentId ? getPageRow(db, input.parentId)?.space_id : page.space_id) ?? page.space_id;
     assertParent(db, spaceId, input.parentId, id);
     const sibs = siblings(db, spaceId, input.parentId, id);
@@ -264,6 +285,8 @@ export function movePage(db: DB, id: string, input: { parentId: string | null; i
 export function duplicatePage(db: DB, id: string, userId: string | null, cloner?: AttachmentCloner) {
   const src = getPageRow(db, id);
   if (!src || src.deleted_at) throw new HttpError(404, 'Page introuvable');
+  // Une ligne n'a qu'une page : dupliquer la ligne (ou la base) est la seule façon de copier ce contenu à sa place.
+  if (src.row_id) throw new HttpError(409, 'Une page de ligne ne se duplique pas : dupliquez la base');
   return db.transaction(() => {
     const copy = createPage(db, {
       spaceId: src.space_id,
@@ -275,7 +298,7 @@ export function duplicatePage(db: DB, id: string, userId: string | null, cloner?
       kind: src.kind,
     }, userId, cloner);
     copyIconImage(db, id, src.icon, copy.id, userId, cloner);
-    if (src.kind === 'base') copyBaseData(db, id, copy.id, userId);
+    if (src.kind === 'base') copyBaseData(db, id, copy.id, userId, cloner);
     // La copie reste aussi restreinte que la source : sinon dupliquer une page cachée la rendrait visible à tout le parent.
     db.prepare('INSERT INTO page_acl (page_id, user_id, level) SELECT ?, user_id, level FROM page_acl WHERE page_id = ?').run(copy.id, id);
     db.prepare('INSERT INTO page_acl_groups (page_id, group_id, level) SELECT ?, group_id, level FROM page_acl_groups WHERE page_id = ?').run(copy.id, id);
@@ -344,7 +367,8 @@ export function ftsQuery(input: string, operator: 'AND' | 'OR' = 'AND', maxTerms
   return terms.length ? terms.join(` ${operator} `) : null;
 }
 
-type SearchHit = { id: string; spaceId: string; parentId: string | null; title: string; icon: string; updatedAt: number; text: string; snippet: string; rank: number };
+// `row` : résultat qui est une page de ligne (contenu d'une ligne de base) ; le client l'ouvre depuis sa base et sa ligne.
+type SearchHit = { id: string; spaceId: string; parentId: string | null; title: string; icon: string; updatedAt: number; text: string; snippet: string; rank: number; row: { baseId: string; rowId: string } | null };
 
 // `offset` permet la lecture par lots (ordre stable) ; `withText` à false évite de charger le texte intégral quand seul l'extrait
 // sert (recherche paginée). Ordre : titre exactement égal à la requête (sans casse ni accents), puis titre qui la contient, puis le
@@ -355,13 +379,14 @@ export function searchPages(db: DB, query: string, spaceIds: string[], limit = 2
   if (!match) return [];
   const folded = foldText(query);
   const rows = db.prepare(
-    `SELECT p.id, p.space_id AS spaceId, p.parent_id AS parentId, p.title, p.icon, p.updated_at AS updatedAt, ${withText ? 'p.text' : "'' AS text"},
+    `SELECT p.id, p.space_id AS spaceId, p.parent_id AS parentId, p.title, p.icon, p.updated_at AS updatedAt, ${withText ? 'p.text' : "'' AS text"}, p.row_id AS rowId,
             snippet(pages_fts, 1, char(2), char(3), '…', 20) AS snippet, bm25(pages_fts, 8.0, 1.0) AS rank,
             CASE WHEN fold_fr(p.title) = @q THEN 0 WHEN instr(fold_fr(p.title), @q) > 0 THEN 1 ELSE 2 END AS tier
      FROM pages_fts JOIN pages p ON p.seq = pages_fts.rowid
      WHERE pages_fts MATCH @match AND p.deleted_at IS NULL AND p.space_id IN (SELECT value FROM json_each(@spaces))
        AND (@label IS NULL OR EXISTS (SELECT 1 FROM page_labels l WHERE l.page_id = p.id AND l.name = @label))
      ORDER BY tier, rank, p.seq LIMIT @limit OFFSET @offset`,
-  ).all({ match, spaces: JSON.stringify(spaceIds), label, limit, offset, q: folded || '\u0000' }) as (SearchHit & { tier: number })[];
-  return rows.map(({ tier: _tier, ...r }) => r);
+  ).all({ match, spaces: JSON.stringify(spaceIds), label, limit, offset, q: folded || '\u0000' }) as (Omit<SearchHit, 'row'> & { tier: number; rowId: string | null })[];
+  // Pages de ligne : trouvables (elles se lisent avec la base), avec de quoi les ouvrir.
+  return rows.map(({ tier: _tier, rowId, ...r }): SearchHit => ({ ...r, row: rowId && r.parentId ? { baseId: r.parentId, rowId } : null }));
 }

@@ -25,7 +25,7 @@ export type ExportFormat = 'md' | 'html';
 export interface ExportLimits { maxPages: number; maxBytes: number; inlineBytes: number }
 export interface ExportSummary { pages: number; files: number; images: number; missing: number; bytes: number }
 
-interface Meta { id: string; parent_id: string | null; title: string; icon: string; kind: 'doc' | 'base'; updated_at: number }
+interface Meta { id: string; parent_id: string | null; title: string; icon: string; kind: 'doc' | 'base'; updated_at: number; row_id: string | null }
 interface Node extends Meta { children: Node[]; file: string; dir: string }
 
 const MB = 1024 * 1024;
@@ -99,12 +99,14 @@ export async function buildExport(db: DB, req: FastifyRequest, opts: {
   spaceId: string; rootIds: string[]; subpages: boolean; format: ExportFormat; filesDir: string; limits: ExportLimits;
 }): Promise<{ stream: AsyncGenerator<Buffer>; summary: ExportSummary }> {
   const metas = db.prepare(
-    `SELECT id, parent_id, title, icon, kind, updated_at FROM pages WHERE space_id = ? AND deleted_at IS NULL ORDER BY position, created_at`,
+    `SELECT id, parent_id, title, icon, kind, updated_at, row_id FROM pages WHERE space_id = ? AND deleted_at IS NULL ORDER BY position, created_at`,
   ).all(opts.spaceId) as Meta[];
   // Une seule passe de contrôle d'accès pour tout l'espace (espace, restrictions de page, bases sans compte).
   const readable = new Set(filterReadable(db, req.auth, metas).map((m) => m.id));
   const byParent = new Map<string | null, Meta[]>();
   for (const m of metas) {
+    // Pages de ligne : jamais exportées comme sous-pages de leur base (la base sort en CSV) ; exportables seules, comme racine.
+    if (m.row_id) continue;
     const list = byParent.get(m.parent_id);
     if (list) list.push(m); else byParent.set(m.parent_id, [m]);
   }

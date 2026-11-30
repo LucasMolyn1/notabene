@@ -198,6 +198,8 @@ export default async function v3Routes(app: FastifyInstance) {
     },
   }, async (req) => {
     const page = loadReadablePage(db, req, (req.params as { id: string }).id);
+    // Une page de ligne a les droits de sa base (chaîne des parents) : pas de permission propre, sinon la ligne et son contenu divergeraient.
+    if (page.row_id && (req.body as { entries: AclEntry[] }).entries.length) throw new HttpError(409, 'Une page de ligne a les permissions de sa base');
     const { entries } = req.body as { entries: AclEntry[] };
     const key = (e: AclEntry) => (e.userId ? `u:${e.userId}` : `g:${e.groupId}`);
     if (new Set(entries.map(key)).size !== entries.length) throw new HttpError(400, 'Entrée en double');

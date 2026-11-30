@@ -9,7 +9,8 @@ import { copyBaseData } from './bases.js';
 import { HttpError } from './http.js';
 import { entriesOf, governingPage } from './page-acl.js';
 import { copyIconImage } from './page-icons.js';
-import { createPage, getPageRow, type PageRow } from './pages.js';
+import { createPage, getPageRow, notRowPage, type PageRow } from './pages.js';
+import { newRowCopyBudget } from './row-pages.js';
 
 export const MAX_COPY_PAGES = 500;
 
@@ -26,7 +27,8 @@ export function copyTree(
   // Arbre à copier, dans l'ordre d'affichage ; les pages illisibles sont écartées avec leurs descendantes.
   const plan: { src: PageRow; parent: number | null }[] = [];
   let skipped = 0;
-  const children = db.prepare('SELECT id FROM pages WHERE parent_id = ? AND deleted_at IS NULL ORDER BY position, created_at');
+  // Les pages de ligne d'une base ne sont pas des sous-pages : copyBaseData les reclone avec les nouvelles lignes.
+  const children = db.prepare(`SELECT id FROM pages WHERE parent_id = ? AND deleted_at IS NULL AND ${notRowPage()} ORDER BY position, created_at`);
   const visit = (id: string, parent: number | null) => {
     const row = getPageRow(db, id);
     if (!row || row.deleted_at) return;
@@ -39,6 +41,7 @@ export function copyTree(
   visit(sourceId, null);
 
   return db.transaction(() => {
+    const rowBudget = newRowCopyBudget();
     const created: PageRow[] = [];
     for (const { src, parent } of plan) {
       const copy = createPage(db, {
@@ -51,7 +54,7 @@ export function copyTree(
       }, userId, cloner);
       // Icône image : copiée pour la nouvelle page (la source est lisible), jamais partagée avec elle.
       copyIconImage(db, src.id, src.icon, copy.id, userId, cloner);
-      if (src.kind === 'base') copyBaseData(db, src.id, copy.id, userId);
+      if (src.kind === 'base') copyBaseData(db, src.id, copy.id, userId, cloner, rowBudget);
       created.push(copy);
       db.prepare('INSERT INTO page_acl (page_id, user_id, level) SELECT ?, user_id, level FROM page_acl WHERE page_id = ?').run(copy.id, src.id);
       db.prepare('INSERT INTO page_acl_groups (page_id, group_id, level) SELECT ?, group_id, level FROM page_acl_groups WHERE page_id = ?').run(copy.id, src.id);

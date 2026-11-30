@@ -50,8 +50,9 @@ export default async function adminRoutes(app: FastifyInstance) {
         users: count(db, 'SELECT COUNT(*) AS n FROM users'),
         spaces: count(db, 'SELECT COUNT(*) AS n FROM spaces'),
         publicSpaces: count(db, "SELECT COUNT(*) AS n FROM spaces WHERE visibility = 'public'"),
-        pages: count(db, 'SELECT COUNT(*) AS n FROM pages WHERE deleted_at IS NULL'),
-        trashed: count(db, 'SELECT COUNT(*) AS n FROM pages WHERE deleted_at IS NOT NULL'),
+        // Pages de ligne (contenu des lignes de base) non comptées : elles ne sont pas des pages de l'arborescence.
+        pages: count(db, 'SELECT COUNT(*) AS n FROM pages WHERE deleted_at IS NULL AND row_id IS NULL'),
+        trashed: count(db, 'SELECT COUNT(*) AS n FROM pages WHERE deleted_at IS NOT NULL AND row_id IS NULL'),
         versions: count(db, 'SELECT COUNT(*) AS n FROM page_versions'),
         activeTokens: count(db, 'SELECT COUNT(*) AS n FROM api_tokens WHERE revoked_at IS NULL AND expires_at > ?', now),
         activeSessions: count(db, 'SELECT COUNT(*) AS n FROM sessions WHERE expires_at > ?', now),

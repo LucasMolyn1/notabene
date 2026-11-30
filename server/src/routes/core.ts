@@ -59,7 +59,8 @@ export default async function coreRoutes(app: FastifyInstance) {
 
   // Flux ouverts : sans les terminer à l'arrêt, le serveur attendrait indéfiniment leur fermeture (docker stop).
   const pageExists = db.prepare('SELECT 1 FROM pages WHERE id = ?');
-  const baseKind = db.prepare("SELECT 1 FROM pages WHERE id = ? AND kind = 'base'");
+  // Bases et pages de ligne : jamais lisibles sans compte, leurs événements non plus.
+  const baseKind = db.prepare("SELECT 1 FROM pages WHERE id = ? AND (kind = 'base' OR row_id IS NOT NULL)");
   const streams = new Set<import('node:http').ServerResponse>();
   app.addHook('preClose', async () => { for (const res of streams) res.end(); });
 
