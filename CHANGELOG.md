@@ -6,6 +6,8 @@ La version de référence est le champ `version` de `package.json` ; le premier 
 
 ## Non publié
 
+## [3.21.0] - 2026-11-30
+
 ### Ajouté
 - **Connecteur MCP : Markdown des pages** : `create_page` et `update_page` lisent du Markdown complet au lieu de texte brut : encadrés (`> [!NOTE]`, `TIP`, `IMPORTANT`, `WARNING`, `CAUTION`), liens internes (`[[Titre de page]]` ou `[texte](/p/identifiant)`) et bases intégrées (ligne `::base{id=… view=…}`). `get_page` renvoie les mêmes constructions. Les liens et bases sont vérifiés avec les droits du jeton ; ce qui ne se résout pas reste du texte et est signalé dans `warnings`, sans distinguer une page illisible d'une page inexistante.
 - **Connecteur MCP : structure des bases** : neuf nouveaux outils d'écriture (portée `write`) : `create_base` (colonnes et vues en un appel), `add_property`, `update_property`, `delete_property`, `create_view`, `update_view`, `delete_view`, `delete_rows` et `update_base_settings`. Colonnes désignées par leur nom, options par leur libellé. Même contrôle d'accès que l'API des bases ; la suppression d'une colonne ou de lignes est définitive (sans corbeille) et signalée comme destructive. Relations, cumuls, automatisations et formulaires restent dans l'interface.
