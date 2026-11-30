@@ -105,16 +105,23 @@ test('un lecteur ouvre une ligne seulement si sa page existe', async ({ browser 
 });
 
 test('la recherche trouve une page de ligne et l’ouvre avec le nom de sa base', async ({ page, browser }) => {
-  const { baseId, rowIds } = await baseWithRows(browser, 'Base recherche lignes e2e', ['Ligne cherchée e2e']);
-  const pageId = await rowPageVia(browser, baseId, rowIds[0]!, 'Mot zygomorphe introuvable ailleurs');
+  // Noms uniques : le serveur de test est partagé, une relance ne doit pas trouver les données de la tentative précédente.
+  const tag = Date.now().toString(36);
+  const baseTitle = `Base recherche lignes ${tag}`;
+  const rowTitle = `Ligne cherchée ${tag}`;
+  const word = `zygomorphe${tag}`;
+  const { baseId, rowIds } = await baseWithRows(browser, baseTitle, [rowTitle]);
+  const pageId = await rowPageVia(browser, baseId, rowIds[0]!, `Mot ${word} introuvable ailleurs`);
   await loginUi(page, ADMIN.email, ADMIN.password);
+  // L'application doit avoir fini de se charger : sinon le raccourci n'est pas encore branché et la palette ne s'ouvre pas.
+  await expect(page.getByRole('button', { name: /^Rechercher/ })).toBeVisible();
   await page.keyboard.press('Control+k');
-  await page.getByRole('combobox', { name: 'Rechercher' }).fill('zygomorphe');
-  const item = page.getByRole('option').filter({ hasText: 'Ligne cherchée e2e' });
-  await expect(item).toContainText('Ligne dans « Base recherche lignes e2e »');
+  await page.getByRole('combobox', { name: 'Rechercher' }).fill(word);
+  const item = page.getByRole('option').filter({ hasText: rowTitle });
+  await expect(item).toContainText(`Ligne dans « ${baseTitle} »`);
   await page.keyboard.press('Enter');
   await page.waitForURL(new RegExp(`${pageId}$`));
-  await expect(page.getByRole('textbox', { name: 'Titre de la page' })).toHaveValue('Ligne cherchée e2e');
+  await expect(page.getByRole('textbox', { name: 'Titre de la page' })).toHaveValue(rowTitle);
 });
 
 for (const scheme of ['light', 'dark'] as const) {
