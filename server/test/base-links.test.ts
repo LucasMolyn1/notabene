@@ -124,7 +124,7 @@ describe('relations', () => {
     const ed2 = await login('ed2@example.com');
     const seen = await get(ed2, tasks.id);
     const r = seen.properties.find((p) => p.id === rel.id)!;
-    expect(r.config).toEqual({ targetId: proj.id, targetTitle: null, backPropertyId: null });
+    expect(r.config).toEqual({ targetId: null, targetTitle: null, backPropertyId: null });
     expect(seen.rows[0]!.values[rel.id]).toBeUndefined();
     expect(seen.rows[0]!.values[sum.id]).toBeUndefined();
     const csv = (await call(ed2, 'GET', `/api/v3/bases/${tasks.id}/export`)).body;
