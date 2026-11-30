@@ -67,10 +67,10 @@ export default async function pageRoutes(app: FastifyInstance) {
   });
 
   app.get('/pages/:id/export', {
-    schema: { tags, summary: 'Exporter une page', params: idParams, querystring: z.object({ format: z.enum(['markdown', 'json']).default('markdown') }) },
+    schema: { tags, summary: 'Exporter une page', params: idParams, querystring: z.object({ format: z.enum(['markdown', 'json']).default('markdown'), directives: z.enum(['1']).optional() }) },
   }, async (req, reply) => {
     const row = loadReadablePage(db, req, (req.params as { id: string }).id);
-    const { format } = req.query as { format: 'markdown' | 'json' };
+    const { format, directives } = req.query as { format: 'markdown' | 'json'; directives?: '1' };
     // Sortie de données : journalisée (format seulement) pour une personne connectée ou un jeton, pas pour un visiteur anonyme.
     if (req.auth) audit(db, req, 'page.export', row.id, { format });
     if (format === 'json') return toPage(row);
@@ -83,7 +83,7 @@ export default async function pageRoutes(app: FastifyInstance) {
     // Copies synchronisées : contenu de la source seulement si l'appelant peut la lire (mêmes règles que /pages/:id).
     const doc = expandSyncedCopies(db, JSON.parse(row.content), (pid) => { try { loadReadablePage(db, req, pid); return true; } catch { return false; } });
     const names = can(req.auth, 'read') ? new Map(readersAmong(db, row.id, mentionIds(doc), 200).map((u) => [u.id, u.name])) : new Map<string, string>();
-    return reply.type('text/markdown; charset=utf-8').send(toMarkdown(row.title, row.icon, doc, titleOf, (id) => names.get(id) ?? null));
+    return reply.type('text/markdown; charset=utf-8').send(toMarkdown(row.title, row.icon, doc, titleOf, (id) => names.get(id) ?? null, directives ? { directives: true } : {}));
   });
 
   app.post('/pages/:id/move', {

@@ -26,6 +26,8 @@ export interface ExportLinks {
   image?: (src: string) => string | null;
   /** Chemin relatif de l'icône image de la page copiée dans l'archive (sinon : aucune icône image dans le titre). */
   icon?: string | null;
+  /** Une base intégrée s'écrit « ::base{id=… view=…} » (relue par l'import Markdown du connecteur MCP) au lieu d'un simple lien. */
+  directives?: boolean;
 }
 
 export function toMarkdown(title: string, icon: string, doc: DocNode, titleOf: TitleOf, mentionName: MentionName = () => null, links: ExportLinks = {}): string {
@@ -60,7 +62,14 @@ export function toMarkdown(title: string, icon: string, doc: DocNode, titleOf: T
       case 'callout': return quote(`[!${ALERT[String(a.type)] ?? 'NOTE'}]\n${blocks(node.content)}`);
       case 'codeBlock': return `\`\`\`${a.language ?? ''}\n${(node.content ?? []).map((t) => t.text).join('')}\n\`\`\``;
       case 'plantuml': return `\`\`\`plantuml\n${a.code ?? ''}\n\`\`\``;
-      case 'baseBlock': { const t = titleOf(String(a.id)); return t === null ? '' : `[${t.replace(/([\\*_`~[\]])/g, '\\$1')}](${mdUrl(pageHref(String(a.id)))})`; }
+      case 'baseBlock': {
+        const t = titleOf(String(a.id));
+        if (links.directives && t !== null) {
+          const safe = (v: unknown) => (typeof v === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(v) ? v : null);
+          const id = safe(a.id);
+          return id ? `::base{id=${id}${safe(a.view) ? ` view=${safe(a.view)}` : ''}}` : '';
+        }
+        return t === null ? '' : `[${t.replace(/([\\*_`~[\]])/g, '\\$1')}](${mdUrl(pageHref(String(a.id)))})`; }
       case 'embed': return `[${String(a.url).replace(/([\\*_`~[\]])/g, '\\$1')}](${mdUrl(String(a.url))})`;
       case 'mermaid': return `\`\`\`mermaid\n${a.code ?? ''}\n\`\`\``;
       case 'math': return `$$\n${String(a.code ?? '').replace(/\$\$/g, '$ $')}\n$$`;

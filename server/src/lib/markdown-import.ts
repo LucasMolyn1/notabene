@@ -76,6 +76,8 @@ export interface Ctx {
   resolveExternal?: (href: string) => string | null;
   /** Citation commençant par un émoji : encadré (« callout » de Notion). */
   emojiCallouts?: boolean;
+  /** Ligne « ::base{id=… view=…} » : bloc base intégrée, null si la base n'est pas utilisable (la ligne reste alors un texte). */
+  baseBlock?: (id: string, view: string | null) => DocNode | null;
 }
 type Mark = { type: string; attrs?: Record<string, unknown> };
 
@@ -158,6 +160,16 @@ function blocks(tokens: Token[] = [], ctx: Ctx): DocNode[] {
         break;
       }
       case 'paragraph': {
+        // Lignes « ::base{id=… view=…} » seules dans leur paragraphe : bases intégrées.
+        const lines = ctx.baseBlock ? t.raw.split('\n').map((l) => l.trim()).filter(Boolean) : [];
+        if (lines.length && lines.every((l) => BASE_DIRECTIVE.test(l))) {
+          for (const l of lines) {
+            const d = parseBaseDirective(l);
+            const node = d ? ctx.baseBlock!(d.id, d.view) : null;
+            out.push(node ?? para([text(l)]));
+          }
+          break;
+        }
         // Paragraphe fait d'un seul lien vers un fichier de l'archive (bloc fichier de Notion) : bloc pièce jointe.
         const tokens = (t as Tokens.Paragraph).tokens.filter((k) => !(k.type === 'text' && !k.raw.trim()));
         const only = tokens.length === 1 && tokens[0]!.type === 'link' ? (tokens[0] as Tokens.Link) : null;
@@ -196,6 +208,17 @@ function blocks(tokens: Token[] = [], ctx: Ctx): DocNode[] {
     }
   }
   return out;
+}
+
+/** Directive d'une base intégrée : « ::base{id=… view=…} » (view facultatif ; valeurs entre guillemets acceptées). */
+export const BASE_DIRECTIVE = /^::base\{[^{}\n]{0,200}\}$/;
+export function parseBaseDirective(line: string): { id: string; view: string | null } | null {
+  if (!BASE_DIRECTIVE.test(line)) return null;
+  const attrs = new Map<string, string>();
+  for (const m of line.slice(7, -1).matchAll(/(?<![a-z])([a-z]+)=(?:"([^"]*)"|'([^']*)'|([^\s"'}]+))/g)) attrs.set(m[1]!, m[2] ?? m[3] ?? m[4] ?? '');
+  const ok = (v: string | undefined) => (v !== undefined && /^[A-Za-z0-9_-]{1,64}$/.test(v) ? v : null);
+  const id = ok(attrs.get('id'));
+  return id ? { id, view: ok(attrs.get('view')) } : null;
 }
 
 // Blocs qui ne vont jamais dans un paragraphe (l'éditeur les affiche en bloc).
