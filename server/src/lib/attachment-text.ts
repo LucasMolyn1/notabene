@@ -108,6 +108,8 @@ export async function indexAll(db: DB, dir: string, limits: IndexLimits, stop: (
 export interface AttachmentHit {
   id: string; spaceId: string; parentId: string | null; title: string; icon: string; updatedAt: number;
   attachmentId: string; attachmentName: string; snippet: string; rank: number;
+  /** Page porteuse qui est une page de ligne : sa base et sa ligne (comme searchPages). */
+  row: { baseId: string; rowId: string } | null;
 }
 
 /** Pages dont une pièce jointe contient les mots cherchés (nom ou texte). Les droits sont vérifiés par l'appelant, page par page. */
@@ -115,8 +117,8 @@ export interface AttachmentHit {
 export function searchAttachments(db: DB, query: string, spaceIds: string[], limit = 100, label: string | null = null, offset = 0): AttachmentHit[] {
   const match = ftsQuery(query, 'AND');
   if (!match) return [];
-  return db.prepare(
-    `SELECT p.id, p.space_id AS spaceId, p.parent_id AS parentId, p.title, p.icon, p.updated_at AS updatedAt,
+  return (db.prepare(
+    `SELECT p.id, p.space_id AS spaceId, p.parent_id AS parentId, p.title, p.icon, p.updated_at AS updatedAt, p.row_id AS rowId,
             t.attachment_id AS attachmentId, t.name AS attachmentName,
             snippet(attachments_fts, 1, char(2), char(3), '…', 20) AS snippet, bm25(attachments_fts, 4.0, 1.0) AS rank
      FROM attachments_fts
@@ -126,5 +128,6 @@ export function searchAttachments(db: DB, query: string, spaceIds: string[], lim
      WHERE attachments_fts MATCH ? AND p.deleted_at IS NULL AND p.space_id IN (SELECT value FROM json_each(?))
        AND (? IS NULL OR EXISTS (SELECT 1 FROM page_labels l WHERE l.page_id = p.id AND l.name = ?))
      ORDER BY rank, t.seq LIMIT ? OFFSET ?`,
-  ).all(match, JSON.stringify(spaceIds), label, label, limit, offset) as AttachmentHit[];
+  ).all(match, JSON.stringify(spaceIds), label, label, limit, offset) as (Omit<AttachmentHit, 'row'> & { rowId: string | null })[])
+    .map(({ rowId, ...h }): AttachmentHit => ({ ...h, row: rowId && h.parentId ? { baseId: h.parentId, rowId } : null }));
 }

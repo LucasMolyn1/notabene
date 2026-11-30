@@ -149,6 +149,8 @@ export default async function pageRoutes(app: FastifyInstance) {
   app.delete('/pages/:id', { preHandler: guard('write'), schema: { tags, summary: 'Mettre une page (et ses sous-pages) à la corbeille', params: idParams } }, async (req, reply) => {
     const { id } = req.params as { id: string };
     const row = writable(req, id);
+    // Une page de ligne suit sa ligne (supprimée avec elle) et sa base (corbeille) : elle ne va pas seule à la corbeille.
+    if (row.row_id) throw new HttpError(409, 'Une page de ligne se supprime avec sa ligne');
     trashPage(db, id);
     audit(db, req, 'page.trash', id, { spaceId: row.space_id });
     bus.publish({ type: 'page.trashed', spaceId: row.space_id, pageId: id, by: by(req) });

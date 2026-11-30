@@ -95,6 +95,7 @@ export const AUDIT_LABELS: Record<string, string> = {
   'base.property.remove': 'Colonne supprimée',
   'base.row.create': 'Ligne ajoutée',
   'base.row.update': 'Ligne modifiée',
+  'base.row.page': 'Page de ligne créée',
   'base.rows.delete': 'Lignes supprimées',
   'base.template.add': 'Modèle de ligne ajouté',
   'base.template.update': 'Modèle de ligne modifié',

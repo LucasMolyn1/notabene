@@ -38,6 +38,6 @@ export function createPersonalSpace(db: DB, user: { id: string; name: string }):
 
 /** Espaces personnels sans propriétaire (compte supprimé) : à reprendre ou à supprimer par un administrateur. */
 export const orphanSpaces = (db: DB) => db.prepare(
-  `SELECT s.id, s.name, s.created_at AS createdAt, (SELECT COUNT(*) FROM pages p WHERE p.space_id = s.id AND p.deleted_at IS NULL) AS pages
+  `SELECT s.id, s.name, s.created_at AS createdAt, (SELECT COUNT(*) FROM pages p WHERE p.space_id = s.id AND p.deleted_at IS NULL AND p.row_id IS NULL) AS pages
    FROM spaces s WHERE s.kind = 'personal' AND s.owner_id IS NULL ORDER BY s.created_at`,
 ).all() as { id: string; name: string; createdAt: number; pages: number }[];

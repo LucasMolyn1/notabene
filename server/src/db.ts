@@ -1182,6 +1182,14 @@ export const MIGRATIONS: string[] = [
   CREATE INDEX space_share_mails_space ON space_share_mails(space_id, at);
   CREATE INDEX space_share_mails_at ON space_share_mails(at);
   `,
+  // v41 : page de contenu d'une ligne de base (lib/row-pages.ts). Page ordinaire (`kind = 'doc'`) rangée sous la base
+  // (parent_id = base, même espace) et cachée de toutes les listes ; créée à la demande, au plus une par ligne (index unique).
+  // Droits, corbeille et déplacement d'espace suivent la base par la chaîne des parents ; supprimer la ligne supprime la page.
+  // Additive. Retour arrière : DROP INDEX pages_row; DELETE FROM pages WHERE row_id IS NOT NULL; ALTER TABLE pages DROP COLUMN row_id;
+  `
+  ALTER TABLE pages ADD COLUMN row_id TEXT REFERENCES base_rows(id) ON DELETE CASCADE;
+  CREATE UNIQUE INDEX pages_row ON pages(row_id) WHERE row_id IS NOT NULL;
+  `,
 ];
 
 // Ordre des migrations : la version est la position dans MIGRATIONS (indice + 1, PRAGMA user_version), appliquées une à une
