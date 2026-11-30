@@ -627,3 +627,76 @@ describe('ask_docs : lecture de la réponse en flux', () => {
     expect(parseAsk('event: delta\ndata: pas du json\n\n')).toEqual({ answer: '', sources: [] });
   });
 });
+
+describe('serveur MCP : espaces et membres, mes tâches et notifications', () => {
+  type R = { result?: { isError?: boolean; content: { text: string }[] }; error?: { code: number } };
+  const tool = async (h: Record<string, string>, name: string, args: object) => (await call(h, rpc('tools/call', { name, arguments: args }))).json() as R;
+  const data = (r: R) => JSON.parse(r.result!.content[0]!.text);
+  const failed = (r: R) => r.error !== undefined || r.result?.isError === true;
+  const names = async (h: Record<string, string>) => ((await call(h, rpc('tools/list'))).json().result.tools as { name: string }[]).map((t) => t.name);
+  const userId = (role: string) => (db.prepare('SELECT id FROM users WHERE sub = ?').get(`dev-${role}`) as { id: string }).id;
+  const SPACE_TOOLS = ['update_space', 'list_space_members', 'find_space_member_candidates', 'set_space_member', 'remove_space_member'];
+
+  it('outils d’espace : jeton administrateur avec la portée admin seulement ; outils « moi » : tout jeton', async () => {
+    const reader = await names(await token('reader', ['read']));
+    const editor = await names(await token('editor', ['read', 'write']));
+    const adminNoScope = await names(await token('admin', ['read', 'write']));
+    const admin = await names(await token('admin', ['read', 'write', 'admin']));
+    for (const n of SPACE_TOOLS) { expect(reader).not.toContain(n); expect(editor).not.toContain(n); expect(adminNoScope).not.toContain(n); expect(admin).toContain(n); }
+    for (const n of ['my_tasks', 'list_notifications', 'mark_notifications_read']) expect(reader).toContain(n);
+  });
+
+  it('modifie un espace, gère ses membres, et les droits suivent', async () => {
+    const admin = await token('admin', ['read', 'write', 'admin']);
+    const reader = await token('reader', ['read']);
+    const space = data(await tool(admin, 'create_space', { name: 'Espace membres MCP' })) as { id: string };
+    expect((data(await tool(reader, 'list_spaces', {})) as { id: string }[]).map((s) => s.id)).not.toContain(space.id);
+
+    const upd = data(await tool(admin, 'update_space', { id: space.id, name: 'Espace renommé MCP', description: 'via MCP' })) as { name: string; description: string };
+    expect(upd).toMatchObject({ name: 'Espace renommé MCP', description: 'via MCP' });
+    expect(failed(await tool(admin, 'update_space', { id: space.id }))).toBe(true); // rien à modifier
+
+    const found = data(await tool(admin, 'find_space_member_candidates', { id: space.id, query: 'Lecteur' })) as { users: { id: string }[] };
+    expect(found.users.map((u) => u.id)).toContain(userId('reader'));
+    await tool(admin, 'set_space_member', { id: space.id, userId: userId('reader'), role: 'view' });
+    expect((data(await tool(admin, 'list_space_members', { id: space.id })) as { id: string; role: string }[])).toEqual(expect.arrayContaining([expect.objectContaining({ id: userId('reader'), role: 'view' })]));
+    expect((data(await tool(reader, 'list_spaces', {})) as { id: string }[]).map((s) => s.id)).toContain(space.id);
+
+    await tool(admin, 'remove_space_member', { id: space.id, kind: 'user', subject: userId('reader') });
+    expect((data(await tool(reader, 'list_spaces', {})) as { id: string }[]).map((s) => s.id)).not.toContain(space.id);
+    expect(failed(await tool(admin, 'set_space_member', { id: space.id, userId: userId('reader'), groupId: 'g1', role: 'view' }))).toBe(true); // les deux à la fois
+    expect(failed(await tool(admin, 'set_space_member', { id: space.id, userId: 'inexistant', role: 'view' }))).toBe(true);
+  });
+
+  it('refus : un jeton limité à d’autres espaces ne gère pas les membres ; un rédacteur n’a pas les outils', async () => {
+    const admin = await token('admin', ['read', 'write', 'admin']);
+    const space = data(await tool(admin, 'create_space', { name: 'Espace protégé MCP' })) as { id: string };
+    const other = data(await tool(admin, 'create_space', { name: 'Autre espace MCP' })) as { id: string };
+    const limited = await token('admin', ['read', 'write', 'admin'], [other.id]);
+    expect(failed(await tool(limited, 'list_space_members', { id: space.id }))).toBe(true);
+    expect(failed(await tool(limited, 'set_space_member', { id: space.id, userId: userId('admin'), role: 'full' }))).toBe(true);
+    expect(failed(await tool(limited, 'update_space', { id: space.id, name: 'Piraté' }))).toBe(true);
+    const editor = await token('editor', ['read', 'write']);
+    expect((await tool(editor, 'set_space_member', { id: space.id, userId: userId('editor'), role: 'full' })).error?.code).toBe(-32602);
+  });
+
+  it('mes tâches et notifications : liste, nombre de non lues, marquage', async () => {
+    const reader = await token('reader', ['read']);
+    expect(data(await tool(reader, 'my_tasks', {}))).toBeDefined();
+    const admin = await token('admin', ['read', 'write']);
+    const publicSpace = (db.prepare("SELECT id FROM spaces WHERE visibility = 'public'").get() as { id: string }).id;
+    const page = (data(await tool(admin, 'create_page', { spaceId: publicSpace, title: 'Page notifiée MCP', text: 'x' })) as { id: string }).id;
+    const insert = db.prepare("INSERT INTO notifications (id, user_id, type, page_id, actor_id, created_at) VALUES (?, ?, 'mention', ?, ?, ?)");
+    insert.run('n1', userId('reader'), page, userId('admin'), Date.now());
+    insert.run('n2', userId('reader'), page, userId('admin'), Date.now() + 1);
+    insert.run('n3', userId('admin'), page, null, Date.now()); // celle d'un autre compte
+    const list = data(await tool(reader, 'list_notifications', { unread: true })) as { unread: number; items: { id: string }[] };
+    expect(list.unread).toBe(2);
+    expect(list.items.map((n) => n.id).sort()).toEqual(['n1', 'n2']);
+    expect(data(await tool(reader, 'mark_notifications_read', { ids: ['n1', 'n3'] }))).toEqual({ updated: 1 }); // n3 n'est pas à lui
+    expect((data(await tool(reader, 'list_notifications', { unread: true })) as { unread: number }).unread).toBe(1);
+    expect(data(await tool(reader, 'mark_notifications_read', { all: true }))).toEqual({ updated: 1 });
+    expect(failed(await tool(reader, 'mark_notifications_read', {}))).toBe(true);
+    expect(db.prepare("SELECT read_at FROM notifications WHERE id = 'n3'").get()).toEqual({ read_at: null });
+  });
+});
