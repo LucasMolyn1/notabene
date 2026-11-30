@@ -6,6 +6,9 @@ La version de référence est le champ `version` de `package.json` ; le premier 
 
 ## Non publié
 
+### Corrigé
+- **Image Docker** : mise à jour de `libpam`, `libzstd1` et `zlib1g` (vulnérabilités de gravité haute, correctifs Debian absents de l'image de base épinglée).
+
 ## [3.20.0] - 2026-11-26
 
 ### Ajouté
