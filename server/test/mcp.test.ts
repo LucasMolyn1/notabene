@@ -5,6 +5,7 @@ import { buildApp } from '../src/app.js';
 import { loadConfig } from '../src/config.js';
 import { type DB, openDb } from '../src/db.js';
 import { seedDemo } from '../src/seed.js';
+import { parseAsk } from '../src/routes/mcp.js';
 
 const env = { NODE_ENV: 'test',  PUBLIC_URL: 'http://localhost:3000', ENCRYPTION_KEY: randomBytes(32).toString('base64'), DEV_LOGIN: 'true', SEED_DEMO: 'false' };
 let app: FastifyInstance;
@@ -517,5 +518,112 @@ describe('serveur MCP : bases', () => {
     await tool(admin, 'update_property', { id: base, property: 'Échéance', name: victim.id });
     expect(failed(await tool(admin, 'delete_property', { id: base, property: victim.id }))).toBe(true);
     expect((data(await tool(admin, 'get_base', { id: base })) as { properties: unknown[] }).properties).toHaveLength(5);
+  });
+});
+
+describe('serveur MCP : parité avec l’ancien connecteur Python', () => {
+  type R = { result?: { isError?: boolean; content: { text: string }[] }; error?: { code: number } };
+  const tool = async (h: Record<string, string>, name: string, args: object) => (await call(h, rpc('tools/call', { name, arguments: args }))).json() as R;
+  const data = (r: R) => JSON.parse(r.result!.content[0]!.text);
+  const text = (r: R) => r.result!.content[0]!.text;
+  const failed = (r: R) => r.error !== undefined || r.result?.isError === true;
+  const names = async (h: Record<string, string>) => ((await call(h, rpc('tools/list'))).json().result.tools as { name: string }[]).map((t) => t.name);
+  const publicSpace = () => (db.prepare("SELECT id FROM spaces WHERE visibility = 'public'").get() as { id: string }).id;
+  const privateSpace = () => {
+    const id = `sp-${randomBytes(4).toString('hex')}`;
+    db.prepare("INSERT INTO spaces (id, name, icon, description, visibility, position, created_at, updated_at) VALUES (?, 'Prive', '', '', 'private', 99, ?, ?)").run(id, Date.now(), Date.now());
+    return id;
+  };
+
+  it('annonce chaque outil selon sa portée', async () => {
+    const reader = await names(await token('reader', ['read']));
+    const editor = await names(await token('editor', ['read', 'write']));
+    const adminNoScope = await names(await token('admin', ['read', 'write']));
+    const admin = await names(await token('admin', ['read', 'write', 'admin', 'ai']));
+    for (const n of ['list_versions', 'get_version', 'list_templates', 'get_template', 'get_backlinks']) expect(reader).toContain(n);
+    for (const n of ['append_to_page', 'duplicate_page', 'copy_page', 'restore_version', 'list_trash', 'create_space', 'ask_docs']) expect(reader).not.toContain(n);
+    for (const n of ['append_to_page', 'duplicate_page', 'copy_page', 'restore_version', 'list_trash']) expect(editor).toContain(n);
+    expect(editor).not.toContain('create_space');
+    expect(editor).not.toContain('ask_docs');
+    expect(adminNoScope).not.toContain('create_space'); // un administrateur sans la portée admin ne crée pas d'espace
+    expect(admin).toEqual(expect.arrayContaining(['create_space', 'ask_docs']));
+  });
+
+  it('versions : liste, lecture en Markdown, restauration ; ajout en fin de page', async () => {
+    const editor = await token('editor', ['read', 'write']);
+    const page = data(await tool(editor, 'create_page', { spaceId: publicSpace(), title: 'Versions MCP', text: '> [!NOTE]\n> Premier état' })) as { id: string };
+    const added = data(await tool(editor, 'append_to_page', { id: page.id, text: 'Deuxième paragraphe' })) as { version: number };
+    expect(added.version).toBeGreaterThan(1);
+    expect(text(await tool(editor, 'get_page', { id: page.id }))).toContain('Deuxième paragraphe');
+    // Une version est enregistrée par session d'écriture : on force une nouvelle version en vieillissant la précédente.
+    db.prepare('UPDATE page_versions SET session_start = session_start - 3600000, created_at = created_at - 3600000 WHERE page_id = ?').run(page.id);
+    await tool(editor, 'update_page', { id: page.id, text: 'Troisième' });
+    const versions = data(await tool(editor, 'list_versions', { id: page.id })) as { id: number }[];
+    expect(versions.length).toBeGreaterThanOrEqual(1);
+    const oldest = versions[versions.length - 1]!;
+    const v = data(await tool(editor, 'get_version', { id: page.id, versionId: oldest.id })) as { content: string; title: string };
+    expect(v.title).toBe('Versions MCP');
+    expect(v.content).toContain('> [!NOTE]');
+    expect(v.content).not.toContain('# Sans titre');
+    const restored = data(await tool(editor, 'restore_version', { id: page.id, versionId: oldest.id })) as { version: number };
+    expect(restored.version).toBeGreaterThan(added.version);
+    expect(failed(await tool(editor, 'get_version', { id: page.id, versionId: 999999 }))).toBe(true);
+  });
+
+  it('copie, duplication, corbeille, liens entrants et modèles', async () => {
+    const editor = await token('editor', ['read', 'write']);
+    const space = publicSpace();
+    const target = data(await tool(editor, 'create_page', { spaceId: space, title: 'Cible liens MCP', text: 'cible' })) as { id: string };
+    const source = data(await tool(editor, 'create_page', { spaceId: space, title: 'Source liens MCP', text: `Voir [[Cible liens MCP]]` })) as { id: string };
+    expect((data(await tool(editor, 'get_backlinks', { id: target.id })) as { id: string }[]).map((p) => p.id)).toContain(source.id);
+    const dup = data(await tool(editor, 'duplicate_page', { id: source.id })) as { id: string; title: string };
+    expect(dup.title).toBe('Source liens MCP (copie)');
+    const copy = data(await tool(editor, 'copy_page', { id: source.id, spaceId: space })) as { page: { id: string }; count: number };
+    expect(copy.count).toBe(1);
+    await tool(editor, 'trash_page', { id: dup.id });
+    expect((data(await tool(editor, 'list_trash', {})) as { id: string }[]).map((p) => p.id)).toContain(dup.id);
+    const templates = data(await tool(editor, 'list_templates', {})) as { id: string; builtin: boolean }[];
+    const builtin = templates.find((t) => t.builtin)!;
+    const tpl = data(await tool(editor, 'get_template', { id: builtin.id })) as { name: string; content: string };
+    expect(tpl.name).toBeTruthy();
+    expect(typeof tpl.content).toBe('string');
+    expect(tpl.content).not.toContain('"type"'); // du Markdown, pas du JSON TipTap
+  });
+
+  it('refus : page d’un espace privé, copie vers un espace non autorisé, lecteur sans écriture', async () => {
+    const admin = await token('admin', ['read', 'write', 'admin']);
+    const editor = await token('editor', ['read', 'write']);
+    const reader = await token('reader', ['read']);
+    const secretSpace = privateSpace();
+    const secret = (await app.inject({ method: 'POST', url: '/api/v3/pages', headers: admin, payload: { spaceId: secretSpace, title: 'Secret parité' } })).json() as { id: string };
+    for (const [name, args] of [
+      ['list_versions', { id: secret.id }], ['get_version', { id: secret.id, versionId: 1 }], ['get_backlinks', { id: secret.id }],
+      ['append_to_page', { id: secret.id, text: 'intrus' }], ['duplicate_page', { id: secret.id }], ['copy_page', { id: secret.id, spaceId: publicSpace() }],
+      ['restore_version', { id: secret.id, versionId: 1 }],
+    ] as const) expect(failed(await tool(editor, name, args)), name).toBe(true);
+    const mine = data(await tool(editor, 'create_page', { spaceId: publicSpace(), title: 'À moi parité', text: 'x' })) as { id: string };
+    expect(failed(await tool(editor, 'copy_page', { id: mine.id, spaceId: secretSpace }))).toBe(true); // pas le droit d'écrire dans l'espace cible
+    expect((await tool(reader, 'append_to_page', { id: mine.id, text: 'non' })).error?.code).toBe(-32602); // outil absent pour un lecteur
+    expect((await tool(editor, 'create_space', { name: 'Intrus' })).error?.code).toBe(-32602);
+    expect(db.prepare("SELECT 1 FROM spaces WHERE name = 'Intrus'").get()).toBeUndefined();
+  });
+
+  it('create_space avec un jeton admin ; ask_docs signale une IA non configurée', async () => {
+    const admin = await token('admin', ['read', 'write', 'admin', 'ai']);
+    const made = data(await tool(admin, 'create_space', { name: 'Espace MCP', description: 'via MCP' })) as { id: string; name: string; visibility: string };
+    expect(made).toMatchObject({ name: 'Espace MCP', visibility: 'private' });
+    expect((data(await tool(admin, 'list_spaces', {})) as { id: string }[]).map((s) => s.id)).toContain(made.id);
+    const asked = await tool(admin, 'ask_docs', { question: 'Comment créer une page ?' });
+    expect(failed(asked)).toBe(true);
+    expect(text(asked)).toMatch(/configurée/);
+  });
+});
+
+describe('ask_docs : lecture de la réponse en flux', () => {
+  it('assemble la réponse, garde les sources, remonte une erreur', () => {
+    const body = 'event: sources\ndata: [{"id":"p1","title":"Guide"}]\n\nevent: delta\ndata: {"text":"Bon"}\n\nevent: delta\ndata: {"text":"jour"}\n\nevent: done\ndata: {}\n\n';
+    expect(parseAsk(body)).toEqual({ answer: 'Bonjour', sources: [{ id: 'p1', title: 'Guide' }] });
+    expect(() => parseAsk('event: error\ndata: {"message":"Fournisseur injoignable"}\n\n')).toThrow('Fournisseur injoignable');
+    expect(parseAsk('event: delta\ndata: pas du json\n\n')).toEqual({ answer: '', sources: [] });
   });
 });
