@@ -1153,6 +1153,9 @@ select.input { height: 36px; }
 ul.table { list-style: none; margin: 0; padding: 0; }
 .space-share-form .field.grow { flex: 1 1 220px; }
 .table-row .grow { display: grid; min-width: 0; }
+/* Liste de choix dans une ligne (niveau, rôle) : sa largeur naturelle, jamais toute la ligne ; sinon le nom est écrasé et passe dessous. */
+.table-row > select.input { width: auto; flex: 0 0 auto; max-width: 50%; }
+.table-row .grow > strong { overflow-wrap: anywhere; }
 .table-row small { color: var(--text-3); font-size: 12px; overflow: hidden; text-overflow: ellipsis; }
 .table-row.inactive { opacity: .55; }
 /* Ligne avec beaucoup d'actions : le nom garde sa place, les actions passent à la ligne. */
