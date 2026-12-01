@@ -38,3 +38,28 @@ test('une page restreinte est invisible pour un autre utilisateur', async ({ bro
   expect((await api(curious.request, 'GET', `/pages/${target.id}`)).status()).toBe(200);
   await Promise.all([admin.close(), curious.close(), keeperCtx.close()]);
 });
+
+// Issue 188 : dans la fenêtre des permissions, la liste du niveau recouvrait le nom de la personne ou du groupe.
+for (const width of [1280, 375]) {
+  test(`permissions : le nom et le niveau ne se chevauchent pas (${width} px)`, async ({ browser }) => {
+    const admin = await adminContext(browser);
+    const spaces = (await (await api(admin.request, 'GET', '/spaces')).json()) as { id: string; visibility: string }[];
+    const made = (await (await api(admin.request, 'POST', '/pages', { spaceId: spaces.find((s) => s.visibility === 'public')!.id, title: `Permissions largeur ${width}` })).json()) as { id: string };
+    const page = await admin.newPage();
+    await page.setViewportSize({ width, height: 800 });
+    await page.goto(`/p/${made.id}`);
+    const lock = page.getByRole('button', { name: 'Permissions de la page' });
+    if (await lock.isVisible()) await lock.click();
+    else { await page.getByRole('button', { name: 'Plus d’options' }).click(); await page.getByRole('menuitem', { name: 'Permissions de la page' }).click(); }
+    const dialog = page.getByRole('dialog', { name: 'Permissions de la page' });
+    const add = dialog.getByRole('combobox', { name: 'Ajouter une personne ou un groupe' });
+    await add.selectOption({ index: 1 });
+    await dialog.getByRole('button', { name: 'Ajouter' }).click();
+    const row = dialog.locator('.table-row').first();
+    const name = (await row.locator('strong').boundingBox())!;
+    const level = (await row.getByRole('combobox', { name: 'Niveau' }).boundingBox())!;
+    expect(name.x + name.width).toBeLessThanOrEqual(level.x + 1); // le nom finit avant la liste
+    expect(name.width).toBeGreaterThan(40); // et n'est pas écrasé
+    await admin.close();
+  });
+}
