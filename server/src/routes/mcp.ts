@@ -9,7 +9,6 @@ import { markdownToDoc, parseBaseDirective } from '../lib/markdown-import.js';
 import { toMarkdown } from '../lib/markdown.js';
 import type { DocNode } from '../lib/content.js';
 import { OPTION_COLORS, ROLLUP_FNS } from '../lib/bases.js';
-import { actionsInput, triggerSchema } from '../lib/base-automations.js';
 
 const PROTOCOLS = ['2025-06-18', '2025-03-26', '2024-11-05'];
 
@@ -848,26 +847,17 @@ const TOOLS: Tool[] = [
   // ---------- Bases : automatisations (format de l'API : identifiants de colonnes et d'options donnés par get_base) ----------
   {
     name: 'list_automations', scope: 'write', readOnly: true,
-    description: 'Liste les automatisations et boutons de ligne d’une base : déclencheur, actions, état (active, en pause, en panne et pourquoi), limites. Les identifiants de colonnes sont ceux de get_base. Nécessite la portée write (comme dans l’application).',
+    description: 'Liste les automatisations et boutons de ligne d’une base : déclencheur, actions, état (active, en pause, en panne et pourquoi), limites. Les identifiants de colonnes sont ceux de get_base. Les créer ou les modifier se fait dans l’interface. Nécessite la portée write (comme dans l’application).',
     schema: z.object({ id: idSchema }),
     run: async (a: { id: string }, call) => ok(await call('GET', `/api/v3/bases/${a.id}/automations`)),
   },
   {
-    name: 'create_automation', scope: 'write', readOnly: false, openWorld: true,
-    description: 'Crée une automatisation sur une base. trigger : row_added, property_changed (propertyId), recurrence (every : hour, day, week, month ; hour, weekday, day, timeZone) ou button (label : bouton sur chaque ligne) ; filtres { propertyId, op, value }. actions (1 à 5) : set_property { propertyId, value } (valeur au format de l’API : identifiant d’option, AAAA-MM-JJ, ou { dynamic : today | actor }), add_row { baseId, values }, notify { userIds, propertyId }, webhook { url }. Identifiants de colonnes et d’options : get_base. Elle s’exécute avec vos droits ; un jeton limité à certains espaces ne peut pas en créer. Le secret d’un webhook n’est jamais renvoyé ici : renouvelez-le dans l’interface pour le voir. Nécessite la portée write.',
-    schema: z.object({ id: idSchema, name: z.string().trim().min(1).max(80), enabled: z.boolean().optional(), trigger: triggerSchema, actions: actionsInput }),
-    run: async (a: { id: string; name: string; enabled?: boolean; trigger: unknown; actions: unknown }, call) => {
-      const { id, ...body } = a;
-      return JSON.stringify(withoutSecret(JSON.parse(ok(await call('POST', `/api/v3/bases/${id}/automations`, body)))));
-    },
-  },
-  {
-    name: 'update_automation', scope: 'write', readOnly: false, destructive: true, idempotent: true, openWorld: true,
-    description: 'Modifie une automatisation (champs fournis seulement : name, enabled, trigger, actions ; actions fournies remplacent toutes les anciennes). La modifier ou la réactiver vous en rend l’auteur : elle s’exécutera avec vos droits. Si elle envoie un webhook, son secret est alors renouvelé sans être renvoyé ici : le destinataire doit recevoir le nouveau secret, visible en le renouvelant dans l’interface. Nécessite la portée write.',
-    schema: z.object({ id: idSchema, automationId: idSchema, name: z.string().trim().min(1).max(80).optional(), enabled: z.boolean().optional(), trigger: triggerSchema.optional(), actions: actionsInput.optional() }),
-    run: async (a: { id: string; automationId: string; name?: string; enabled?: boolean; trigger?: unknown; actions?: unknown }, call) => {
+    name: 'update_automation', scope: 'write', readOnly: false, idempotent: true,
+    description: 'Renomme une automatisation ou la met en pause (enabled false). La créer, changer son déclencheur ou ses actions, ou la réactiver se fait dans l’interface, par une personne connectée : une automatisation tourne seule avec les droits de son auteur. Nécessite la portée write.',
+    schema: z.object({ id: idSchema, automationId: idSchema, name: z.string().trim().min(1).max(80).optional(), enabled: z.literal(false).optional().describe('false : mettre en pause') }),
+    run: async (a: { id: string; automationId: string; name?: string; enabled?: false }, call) => {
       const { id, automationId, ...body } = a;
-      if (!Object.keys(body).length) throw new Error('Rien à modifier : fournissez name, enabled, trigger ou actions');
+      if (!Object.keys(body).length) throw new Error('Rien à modifier : fournissez name ou enabled false');
       return JSON.stringify(withoutSecret(JSON.parse(ok(await call('PATCH', `/api/v3/bases/${id}/automations/${automationId}`, body)))));
     },
   },

@@ -707,7 +707,14 @@ describe('serveur MCP : modèles de ligne, automatisations et formulaires', () =
   const data = (r: R) => JSON.parse(r.result!.content[0]!.text);
   const failed = (r: R) => r.error !== undefined || r.result?.isError === true;
   const publicSpace = () => (db.prepare("SELECT id FROM spaces WHERE visibility = 'public'").get() as { id: string }).id;
-  const BASE_TOOLS = ['create_row_template', 'update_row_template', 'delete_row_template', 'list_automations', 'create_automation', 'update_automation', 'delete_automation', 'list_automation_runs', 'run_row_button', 'list_forms', 'revoke_form_link', 'delete_form'];
+  // Session web d'un compte (cookie et jeton CSRF), pour ce qui est réservé aux personnes connectées.
+  async function session(role: 'admin' | 'editor' | 'reader') {
+    const res = await app.inject({ method: 'POST', url: '/auth/dev-login', payload: { role } });
+    const cookie = res.cookies.find((c) => c.name === 'nb_session')!.value;
+    const me = (await app.inject({ method: 'GET', url: '/api/v3/me', cookies: { nb_session: cookie } })).json();
+    return (method: 'POST' | 'PATCH', url: string, payload: object) => app.inject({ method, url, payload, cookies: { nb_session: cookie }, headers: { 'x-csrf-token': me.csrf } });
+  }
+  const BASE_TOOLS = ['create_row_template', 'update_row_template', 'delete_row_template', 'list_automations', 'update_automation', 'delete_automation', 'list_automation_runs', 'run_row_button', 'list_forms', 'revoke_form_link', 'delete_form'];
 
   async function base(h: Record<string, string>) {
     return data(await tool(h, 'create_base', {
@@ -721,10 +728,9 @@ describe('serveur MCP : modèles de ligne, automatisations et formulaires', () =
     const editor = (await call(await token('editor', ['read', 'write']), rpc('tools/list'))).json().result.tools as { name: string; inputSchema: { properties: Record<string, unknown> } }[];
     expect(reader.map((t) => t.name)).toContain('list_row_templates');
     for (const n of BASE_TOOLS) { expect(reader.map((t) => t.name)).not.toContain(n); expect(editor.map((t) => t.name)).toContain(n); }
-    expect(Object.keys(editor.find((t) => t.name === 'create_automation')!.inputSchema.properties)).toEqual(expect.arrayContaining(['trigger', 'actions']));
-    expect(editor.map((t) => t.name)).not.toContain('create_form'); // formulaires : depuis la session web seulement
+    for (const n of ['create_form', 'create_automation']) expect(editor.map((t) => t.name)).not.toContain(n); // depuis la session web seulement
     const hints = (await call(await token('editor', ['read', 'write']), rpc('tools/list'))).json().result.tools as { name: string; annotations: { openWorldHint: boolean } }[];
-    for (const n of ['create_automation', 'update_automation', 'run_row_button']) expect(hints.find((t) => t.name === n)!.annotations.openWorldHint, n).toBe(true);
+    expect(hints.find((t) => t.name === 'run_row_button')!.annotations.openWorldHint).toBe(true);
     expect(hints.find((t) => t.name === 'get_base')!.annotations.openWorldHint).toBe(false);
   });
 
@@ -743,24 +749,48 @@ describe('serveur MCP : modèles de ligne, automatisations et formulaires', () =
     expect(data(await tool(editor, 'list_row_templates', { id: b.id }))).toEqual([]);
   });
 
-  it('automatisation bouton : création, clic sur une ligne, exécutions, modification, suppression', async () => {
+  it('automatisation créée dans la session web : le connecteur la lit, clique son bouton, la met en pause, la supprime', async () => {
     const editor = await token('editor', ['read', 'write']);
+    const web = await session('editor');
     const b = await base(editor);
     const info = data(await tool(editor, 'get_base', { id: b.id })) as { properties: { id: string; name: string }[] };
     const statut = info.properties.find((p) => p.name === 'Statut')!;
-    const doneId = (db.prepare('SELECT options FROM base_properties WHERE id = ?').get(statut.id) as { options: string });
-    const fait = (JSON.parse(doneId.options) as { id: string; name: string }[]).find((o) => o.name === 'Fait')!.id;
-    const auto = data(await tool(editor, 'create_automation', { id: b.id, name: 'Terminer', trigger: { type: 'button', label: 'Terminer' }, actions: [{ type: 'set_property', propertyId: statut.id, value: fait }] })) as { id: string };
+    const fait = (JSON.parse((db.prepare('SELECT options FROM base_properties WHERE id = ?').get(statut.id) as { options: string }).options) as { id: string; name: string }[]).find((o) => o.name === 'Fait')!.id;
+    const body = { name: 'Terminer', trigger: { type: 'button', label: 'Terminer' }, actions: [{ type: 'set_property', propertyId: statut.id, value: fait }] };
+    const created = await web('POST', `/api/v3/bases/${b.id}/automations`, body);
+    expect(created.statusCode).toBe(201);
+    const auto = created.json() as { id: string };
     const row = data(await tool(editor, 'create_row', { id: b.id, values: { Tâche: 'À clore' } })) as { id: string };
-    const clicked = data(await tool(editor, 'run_row_button', { id: b.id, automationId: auto.id, rowId: row.id })) as { status: string; row: { values: Record<string, unknown> } };
+    const clicked = data(await tool(editor, 'run_row_button', { id: b.id, automationId: auto.id, rowId: row.id })) as { row: { values: Record<string, unknown> } };
     expect(clicked.row.values.Statut).toBe('Fait');
     expect((data(await tool(editor, 'list_automation_runs', { id: b.id, automationId: auto.id })) as { items: unknown[] }).items.length).toBeGreaterThan(0);
-    const upd = data(await tool(editor, 'update_automation', { id: b.id, automationId: auto.id, enabled: false })) as { enabled: boolean };
-    expect(upd.enabled).toBe(false);
+    const paused = data(await tool(editor, 'update_automation', { id: b.id, automationId: auto.id, enabled: false, name: 'Terminer (pause)' })) as { enabled: boolean; name: string };
+    expect(paused).toMatchObject({ enabled: false, name: 'Terminer (pause)' });
+    expect(failed(await tool(editor, 'update_automation', { id: b.id, automationId: auto.id, enabled: true }))).toBe(true); // réactiver : interface
+    expect(failed(await tool(editor, 'update_automation', { id: b.id, automationId: auto.id }))).toBe(true);
     expect((data(await tool(editor, 'list_automations', { id: b.id })) as { items: { id: string }[] }).items.map((x) => x.id)).toContain(auto.id);
-    expect(failed(await tool(editor, 'create_automation', { id: b.id, name: 'Invalide', trigger: { type: 'button', label: 'X' }, actions: [] }))).toBe(true);
     await tool(editor, 'delete_automation', { id: b.id, automationId: auto.id });
     expect((data(await tool(editor, 'list_automations', { id: b.id })) as { items: unknown[] }).items).toEqual([]);
+  });
+
+  it('API : un jeton ne crée, ne modifie ni ne réactive une automatisation ; il peut la mettre en pause', async () => {
+    const editor = await token('editor', ['read', 'write']);
+    const web = await session('editor');
+    const b = await base(editor);
+    const tache = b.properties.find((p) => p.name === 'Tâche')!.id;
+    const notify = { name: 'Remplir', trigger: { type: 'row_added' }, actions: [{ type: 'set_property', propertyId: tache, value: 'remplie' }] };
+    const refused = await app.inject({ method: 'POST', url: `/api/v3/bases/${b.id}/automations`, headers: editor, payload: notify });
+    expect(refused.statusCode).toBe(403);
+    expect(refused.body).toMatch(/session web/);
+    const made = await web('POST', `/api/v3/bases/${b.id}/automations`, notify);
+    expect(made.statusCode).toBe(201);
+    const auto = made.json() as { id: string };
+    const patch = (payload: object) => app.inject({ method: 'PATCH', url: `/api/v3/bases/${b.id}/automations/${auto.id}`, headers: editor, payload });
+    expect((await patch({ trigger: { type: 'row_added' } })).statusCode).toBe(403);
+    expect((await patch({ actions: notify.actions })).statusCode).toBe(403);
+    expect((await patch({ enabled: false })).statusCode).toBe(200);
+    expect((await patch({ enabled: true })).statusCode).toBe(403);
+    expect((await patch({ name: 'Renommée' })).statusCode).toBe(200);
   });
 
   it('formulaires : lecture ; suppression et révocation d’un formulaire inconnu refusées', async () => {
@@ -780,12 +810,8 @@ describe('serveur MCP : modèles de ligne, automatisations et formulaires', () =
     const secret = (await app.inject({ method: 'POST', url: '/api/v3/bases', headers: admin, payload: { spaceId: id, title: 'Secrète' } })).json() as { page: { id: string } };
     for (const [name, args] of [
       ['list_row_templates', { id: secret.page.id }], ['create_row_template', { id: secret.page.id, name: 'x' }], ['list_automations', { id: secret.page.id }],
-      ['create_automation', { id: secret.page.id, name: 'x', trigger: { type: 'button', label: 'x' }, actions: [{ type: 'notify', userIds: [] }] }], ['list_forms', { id: secret.page.id }],
+      ['list_forms', { id: secret.page.id }],
     ] as const) expect(failed(await tool(editor, name, args)), name).toBe(true);
-    const mine = await base(editor);
-    const limited = await token('editor', ['read', 'write'], [publicSpace()]);
-    const refused = await tool(limited, 'create_automation', { id: mine.id, name: 'x', trigger: { type: 'button', label: 'x' }, actions: [{ type: 'notify', userIds: [] }] });
-    expect(failed(refused)).toBe(true);
-    expect(refused.result!.content[0]!.text).toMatch(/limité/);
+    expect(db.prepare('SELECT COUNT(*) AS n FROM base_automations').get()).toEqual({ n: 0 });
   });
 });
