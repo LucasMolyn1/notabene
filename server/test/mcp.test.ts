@@ -791,6 +791,9 @@ describe('serveur MCP : modèles de ligne, automatisations et formulaires', () =
     expect((await patch({ enabled: false })).statusCode).toBe(200);
     expect((await patch({ enabled: true })).statusCode).toBe(403);
     expect((await patch({ name: 'Renommée' })).statusCode).toBe(200);
+    const secret = await app.inject({ method: 'POST', url: `/api/v3/bases/${b.id}/automations/${auto.id}/webhook-secret`, headers: editor });
+    expect(secret.statusCode).toBe(403);
+    expect(secret.body).not.toMatch(/webhookSecret/);
   });
 
   it('formulaires : lecture ; suppression et révocation d’un formulaire inconnu refusées', async () => {

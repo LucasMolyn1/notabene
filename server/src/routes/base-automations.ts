@@ -39,7 +39,8 @@ export default async function baseAutomationRoutes(app: FastifyInstance) {
   const detail = (page: PageRow, meta: Record<string, unknown>) => (inPersonalSpace(db, page.id) ? undefined : meta);
   // Une automatisation tourne seule, avec tous les droits de son auteur, même après l'expiration du jeton qui l'aurait créée :
   // la créer, changer ce qu'elle fait ou la réactiver est réservé à une personne connectée (comme les formulaires). Un jeton
-  // (API, connecteur MCP) peut la lire, la mettre en pause, la renommer, la supprimer et cliquer un bouton de ligne.
+  // (API, connecteur MCP) peut la lire, la mettre en pause, la renommer, la supprimer et cliquer un bouton de ligne ; le secret
+  // d'un webhook ne se renouvelle (et ne se montre) que dans la session web.
   const needSession = (req: FastifyRequest) => {
     if (requireAuth(req).via !== 'session') throw new HttpError(403, 'Une automatisation se crée, se modifie et se réactive depuis la session web');
   };
@@ -93,11 +94,11 @@ export default async function baseAutomationRoutes(app: FastifyInstance) {
     schema: { tags, summary: 'Modifier une automatisation (déclencheur, actions ou réactivation : vous en devenez l’auteur)', params: autoParams, body: patchBody },
   }, async (req) => {
     refuseSpaceLimitedToken(req, 'Un jeton limité à certains espaces ne gère pas les automatisations');
+    const b = req.body as z.output<typeof patchBody>;
+    if (resigns(b)) needSession(req);
     const p = req.params as z.output<typeof autoParams>;
     const page = openBase(req, p.id);
     const cur = automationById(db, page.id, p.aid);
-    const b = req.body as z.output<typeof patchBody>;
-    if (resigns(b)) needSession(req);
     await checkUrls(page, b.actions);
     const { row, secret } = saveAutomation(db, box, req.auth!, page.id, b, cur);
     audit(db, req, 'base.automation.update', page.id, detail(page, {
@@ -130,6 +131,8 @@ export default async function baseAutomationRoutes(app: FastifyInstance) {
     ...write,
     schema: { tags, summary: 'Renouveler le secret du webhook (montré une seule fois)', params: autoParams },
   }, async (req) => {
+    // Le secret signe les appels vers le destinataire : il ne se montre qu'à une personne connectée, jamais à un jeton.
+    needSession(req);
     const p = req.params as z.output<typeof autoParams>;
     const page = openBase(req, p.id);
     const row = automationById(db, page.id, p.aid);
