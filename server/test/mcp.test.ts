@@ -941,5 +941,10 @@ describe('serveur MCP : blocs synchronisés et import de documents', () => {
     db.prepare("INSERT INTO spaces (id, name, icon, description, visibility, position, created_at, updated_at) VALUES (?, 'Prive', '', '', 'private', 99, ?, ?)").run(id, Date.now(), Date.now());
     expect(failed(await tool(editor, 'import_document', { spaceId: id, contentBase64: docx().toString('base64'), dryRun: false }))).toBe(true);
     expect((await tool(reader, 'import_document', { spaceId: publicSpace(), contentBase64: docx().toString('base64') })).error?.code).toBe(-32602);
+    // Page parente d'un autre espace : refusée avant tout envoi.
+    const other = data(await tool(await token('admin', ['read', 'write', 'admin']), 'create_space', { name: 'Autre MCP', access: 'everyone' })) as { id: string };
+    const parent = data(await tool(editor, 'create_page', { spaceId: other.id, title: 'Parent ailleurs', text: 'x' })) as { id: string };
+    expect(failed(await tool(editor, 'import_document', { spaceId: publicSpace(), parentId: parent.id, contentBase64: docx().toString('base64'), dryRun: false }))).toBe(true);
+    expect((db.prepare('SELECT COUNT(*) AS n FROM pages WHERE parent_id = ?').get(parent.id) as { n: number }).n).toBe(0);
   });
 });

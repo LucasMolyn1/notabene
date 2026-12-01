@@ -34,7 +34,8 @@ interface Tool {
   /** Peut agir hors de BeNote ou prévenir des personnes (webhook externe, notifications) : le client peut demander confirmation. */
   openWorld?: boolean;
   schema: z.ZodObject;
-  run: (args: never, call: Call) => Promise<string>;
+  /** `who` : identifiant du compte du jeton (plafonds par personne). */
+  run: (args: never, call: Call, who: string) => Promise<string>;
 }
 type Call = (method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE', url: string, payload?: unknown, headers?: Record<string, string>) => Promise<{ status: number; body: string }>;
 
@@ -301,6 +302,8 @@ const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
 // Téléchargements en cours (toutes personnes confondues) : chacun tient jusqu'à 25 Mo en mémoire ; au-delà, refus immédiat.
 const MAX_REMOTE_DOWNLOADS = 3;
 let remoteDownloads = 0;
+// Et un seul à la fois par personne : un jeton ne peut pas occuper tous les créneaux.
+const downloadsBy = new Set<string>();
 const fileIn = {
   contentBase64: z.string().max(Math.ceil(MAX_INLINE_BYTES * 4 / 3) + 8).regex(BASE64, 'contenu en base64 attendu').optional().describe('Contenu du fichier en base64 (8 Mo au plus)'),
   url: z.string().url().max(2000).optional().describe('Adresse https du fichier, téléchargée par le serveur (25 Mo au plus ; adresses internes refusées)'),
@@ -311,7 +314,7 @@ const fileIn = {
  * vérifiée puis connexion épinglée sur elle : pas de rebinding DNS ; ni adresse interne, ni redirection, ni identifiants dans
  * l'adresse ; délai et taille bornés, lecture interrompue au-delà).
  */
-async function fileBytes(a: { contentBase64?: string; url?: string }, max: number): Promise<{ bytes: Buffer; name: string | null }> {
+async function fileBytes(a: { contentBase64?: string; url?: string }, max: number, who: string): Promise<{ bytes: Buffer; name: string | null }> {
   if ((a.contentBase64 === undefined) === (a.url === undefined)) throw new Error('Fournissez contentBase64 ou url (un seul des deux)');
   if (a.contentBase64 !== undefined) {
     const bytes = Buffer.from(a.contentBase64, 'base64');
@@ -324,8 +327,10 @@ async function fileBytes(a: { contentBase64?: string; url?: string }, max: numbe
   let url: URL;
   try { url = await assertSafeUrl(a.url!, false); } catch (err) { throw Object.assign(refused(), { cause: err }); }
   if (url.protocol !== 'https:' || (url.port !== '' && url.port !== '443')) throw refused();
+  if (downloadsBy.has(who)) throw new Error('Un téléchargement est déjà en cours pour ce compte : attendez sa fin');
   if (remoteDownloads >= MAX_REMOTE_DOWNLOADS) throw new Error('Trop de téléchargements en cours : réessayez dans un instant');
   remoteDownloads++;
+  downloadsBy.add(who);
   try {
     let res: Awaited<ReturnType<typeof safeFetch>>;
     try { res = await safeFetch(url, { redirect: 'error', signal: AbortSignal.timeout(20_000), headers: { 'user-agent': 'Notabene-MCP/1' } }, false); } catch (err) {
@@ -350,6 +355,7 @@ async function fileBytes(a: { contentBase64?: string; url?: string }, max: numbe
     return { bytes: Buffer.concat(chunks), name };
   } finally {
     remoteDownloads--;
+    downloadsBy.delete(who);
   }
 }
 
@@ -982,11 +988,11 @@ const TOOLS: Tool[] = [
     name: 'upload_attachment', scope: 'write', readOnly: false,
     description: 'Joint un fichier à une page : contentBase64 (8 Mo au plus) ou url https (25 Mo au plus, téléchargée par le serveur ; adresses internes et redirections refusées). name : nom du fichier (sinon celui de l’adresse). Le type est reconnu sur le contenu, et les quotas de l’instance s’appliquent. Le fichier est rangé avec la page ; pour l’afficher dans le texte, citez-le avec append_to_page ([nom](/api/v3/attachments/identifiant)). Nécessite la portée write.',
     schema: z.object({ id: idSchema, name: z.string().trim().min(1).max(200).optional(), ...fileIn }),
-    run: async (a: { id: string; name?: string; contentBase64?: string; url?: string }, call) => {
+    run: async (a: { id: string; name?: string; contentBase64?: string; url?: string }, call, who) => {
       // Page vérifiée avant tout téléchargement : lisible, et une page de texte (une base ne reçoit pas de pièce jointe).
       const page = JSON.parse(ok(await call('GET', `/api/v3/pages/${a.id}`))) as { kind?: string };
       if (page.kind === 'base') throw new Error('Une base ne reçoit pas de pièce jointe');
-      const file = await fileBytes(a, a.url ? MAX_REMOTE_BYTES : MAX_INLINE_BYTES);
+      const file = await fileBytes(a, a.url ? MAX_REMOTE_BYTES : MAX_INLINE_BYTES, who);
       const { body, type } = multipart(a.name ?? file.name ?? 'fichier', file.bytes);
       return ok(await call('POST', `/api/v3/pages/${a.id}/attachments`, body, { 'content-type': type }));
     },
@@ -1001,9 +1007,9 @@ const TOOLS: Tool[] = [
     name: 'set_page_icon_image', scope: 'write', readOnly: false, idempotent: true,
     description: 'Met une image comme icône d’une page : contentBase64 ou url https (PNG, JPEG, WebP ou GIF, 512 Ko au plus ; métadonnées retirées). Pour une icône emoji ou un mot-clé, utilisez update_page avec icon. Nécessite la portée write.',
     schema: z.object({ id: idSchema, ...fileIn }),
-    run: async (a: { id: string; contentBase64?: string; url?: string }, call) => {
+    run: async (a: { id: string; contentBase64?: string; url?: string }, call, who) => {
       ok(await call('GET', `/api/v3/pages/${a.id}`)); // page lisible avant tout téléchargement
-      const file = await fileBytes(a, 512 * 1024);
+      const file = await fileBytes(a, 512 * 1024, who);
       return ok(await call('PUT', `/api/v3/pages/${a.id}/icon-image`, { image: file.bytes.toString('base64') }));
     },
   },
@@ -1027,11 +1033,19 @@ const TOOLS: Tool[] = [
     name: 'import_document', scope: 'write', readOnly: false,
     description: 'Importe un document Word (.docx) ou un PDF (texte seulement) comme une nouvelle page d’un espace (parentId : sous une page de cet espace). Fichier : contentBase64 (8 Mo au plus) ou url https (25 Mo au plus, téléchargée par le serveur). dryRun true (par défaut) simule et rend le rapport sans rien créer ; relancez avec dryRun false pour importer. Nécessite la portée write et le droit d’écrire dans l’espace.',
     schema: z.object({ spaceId: idSchema, parentId: idSchema.optional(), filename: z.string().trim().min(1).max(300).optional(), dryRun: z.boolean().default(true), ...fileIn }),
-    run: async (a: { spaceId: string; parentId?: string; filename?: string; dryRun: boolean; contentBase64?: string; url?: string }, call) => {
-      const file = await fileBytes(a, a.url ? MAX_REMOTE_BYTES : MAX_INLINE_BYTES);
+    run: async (a: { spaceId: string; parentId?: string; filename?: string; dryRun: boolean; contentBase64?: string; url?: string }, call, who) => {
+      // Droits vérifiés avant tout téléchargement : écriture sur l'espace (rôle edit ou full), page parente de cet espace.
+      const spaces = JSON.parse(ok(await call('GET', '/api/v3/spaces'))) as { id: string; role: string | null }[];
+      const space = spaces.find((x) => x.id === a.spaceId);
+      if (!space || (space.role !== 'edit' && space.role !== 'full')) throw new Error('Espace introuvable ou sans droit d’écriture');
+      if (a.parentId) {
+        const parent = JSON.parse(ok(await call('GET', `/api/v3/pages/${a.parentId}`))) as { spaceId: string; kind?: string };
+        if (parent.spaceId !== a.spaceId || parent.kind === 'base') throw new Error('Page parente introuvable dans cet espace');
+      }
+      const file = await fileBytes(a, a.url ? MAX_REMOTE_BYTES : MAX_INLINE_BYTES, who);
       // Type annoncé d'après la signature (la route revérifie sur les octets) : PDF, sinon archive .docx.
       const type = file.bytes.subarray(0, 5).toString('latin1') === '%PDF-' ? 'application/pdf' : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
-      const name = a.filename ?? file.name ?? (type === 'application/pdf' ? 'document.pdf' : 'document.docx');
+      const name = (a.filename ?? file.name ?? (type === 'application/pdf' ? 'document.pdf' : 'document.docx')).slice(0, 300);
       const q = new URLSearchParams({ dryRun: String(a.dryRun), filename: name, ...(a.parentId ? { parentId: a.parentId } : {}) });
       return ok(await call('POST', `/api/v3/spaces/${a.spaceId}/import/document?${q}`, file.bytes, { 'content-type': type }));
     },
@@ -1103,7 +1117,7 @@ export default async function mcpRoutes(app: FastifyInstance) {
           return { status: res.statusCode, body: res.body };
         };
         try {
-          return result({ content: [{ type: 'text', text: await tool.run(args.data as never, call) }] });
+          return result({ content: [{ type: 'text', text: await tool.run(args.data as never, call, auth.user.id) }] });
         } catch (err) {
           return result({ isError: true, content: [{ type: 'text', text: (err as Error).message }] });
         }
