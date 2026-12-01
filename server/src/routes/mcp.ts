@@ -29,6 +29,8 @@ interface Tool {
   destructive?: boolean;
   /** Rappeler l'outil avec les mêmes arguments ne change rien de plus. */
   idempotent?: boolean;
+  /** Peut agir hors de BeNote ou prévenir des personnes (webhook externe, notifications) : le client peut demander confirmation. */
+  openWorld?: boolean;
   schema: z.ZodObject;
   run: (args: never, call: Call) => Promise<string>;
 }
@@ -851,7 +853,7 @@ const TOOLS: Tool[] = [
     run: async (a: { id: string }, call) => ok(await call('GET', `/api/v3/bases/${a.id}/automations`)),
   },
   {
-    name: 'create_automation', scope: 'write', readOnly: false,
+    name: 'create_automation', scope: 'write', readOnly: false, openWorld: true,
     description: 'Crée une automatisation sur une base. trigger : row_added, property_changed (propertyId), recurrence (every : hour, day, week, month ; hour, weekday, day, timeZone) ou button (label : bouton sur chaque ligne) ; filtres { propertyId, op, value }. actions (1 à 5) : set_property { propertyId, value } (valeur au format de l’API : identifiant d’option, AAAA-MM-JJ, ou { dynamic : today | actor }), add_row { baseId, values }, notify { userIds, propertyId }, webhook { url }. Identifiants de colonnes et d’options : get_base. Elle s’exécute avec vos droits ; un jeton limité à certains espaces ne peut pas en créer. Le secret d’un webhook n’est jamais renvoyé ici : renouvelez-le dans l’interface pour le voir. Nécessite la portée write.',
     schema: z.object({ id: idSchema, name: z.string().trim().min(1).max(80), enabled: z.boolean().optional(), trigger: triggerSchema, actions: actionsInput }),
     run: async (a: { id: string; name: string; enabled?: boolean; trigger: unknown; actions: unknown }, call) => {
@@ -860,8 +862,8 @@ const TOOLS: Tool[] = [
     },
   },
   {
-    name: 'update_automation', scope: 'write', readOnly: false, destructive: true, idempotent: true,
-    description: 'Modifie une automatisation (champs fournis seulement : name, enabled, trigger, actions ; actions fournies remplacent toutes les anciennes). La modifier ou la réactiver vous en rend l’auteur : elle s’exécutera avec vos droits. Nécessite la portée write.',
+    name: 'update_automation', scope: 'write', readOnly: false, destructive: true, idempotent: true, openWorld: true,
+    description: 'Modifie une automatisation (champs fournis seulement : name, enabled, trigger, actions ; actions fournies remplacent toutes les anciennes). La modifier ou la réactiver vous en rend l’auteur : elle s’exécutera avec vos droits. Si elle envoie un webhook, son secret est alors renouvelé sans être renvoyé ici : le destinataire doit recevoir le nouveau secret, visible en le renouvelant dans l’interface. Nécessite la portée write.',
     schema: z.object({ id: idSchema, automationId: idSchema, name: z.string().trim().min(1).max(80).optional(), enabled: z.boolean().optional(), trigger: triggerSchema.optional(), actions: actionsInput.optional() }),
     run: async (a: { id: string; automationId: string; name?: string; enabled?: boolean; trigger?: unknown; actions?: unknown }, call) => {
       const { id, automationId, ...body } = a;
@@ -882,7 +884,7 @@ const TOOLS: Tool[] = [
     run: async (a: { id: string; automationId: string }, call) => ok(await call('GET', `/api/v3/bases/${a.id}/automations/${a.automationId}/runs`)),
   },
   {
-    name: 'run_row_button', scope: 'write', readOnly: false,
+    name: 'run_row_button', scope: 'write', readOnly: false, openWorld: true,
     description: `Clique le bouton de ligne d’une automatisation (trigger button) sur une ligne : ses actions s’exécutent avec vos droits. Renvoie le résultat et la ligne à jour. Nécessite la portée write. ${UNTRUSTED}`,
     schema: z.object({ id: idSchema, automationId: idSchema, rowId: idSchema }),
     run: async (a: { id: string; automationId: string; rowId: string }, call) => {
@@ -952,7 +954,7 @@ export default async function mcpRoutes(app: FastifyInstance) {
             name: t.name,
             description: t.description,
             inputSchema: z.toJSONSchema(t.schema, { io: 'input' }),
-            annotations: { readOnlyHint: t.readOnly, ...(t.readOnly ? {} : { destructiveHint: !!t.destructive, idempotentHint: !!t.idempotent }), openWorldHint: false },
+            annotations: { readOnlyHint: t.readOnly, ...(t.readOnly ? {} : { destructiveHint: !!t.destructive, idempotentHint: !!t.idempotent }), openWorldHint: !!t.openWorld },
           })),
         });
       case 'tools/call': {

@@ -723,6 +723,9 @@ describe('serveur MCP : modèles de ligne, automatisations et formulaires', () =
     for (const n of BASE_TOOLS) { expect(reader.map((t) => t.name)).not.toContain(n); expect(editor.map((t) => t.name)).toContain(n); }
     expect(Object.keys(editor.find((t) => t.name === 'create_automation')!.inputSchema.properties)).toEqual(expect.arrayContaining(['trigger', 'actions']));
     expect(editor.map((t) => t.name)).not.toContain('create_form'); // formulaires : depuis la session web seulement
+    const hints = (await call(await token('editor', ['read', 'write']), rpc('tools/list'))).json().result.tools as { name: string; annotations: { openWorldHint: boolean } }[];
+    for (const n of ['create_automation', 'update_automation', 'run_row_button']) expect(hints.find((t) => t.name === n)!.annotations.openWorldHint, n).toBe(true);
+    expect(hints.find((t) => t.name === 'get_base')!.annotations.openWorldHint).toBe(false);
   });
 
   it('modèles de ligne par noms de colonnes, puis ligne créée depuis un modèle', async () => {
