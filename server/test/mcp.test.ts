@@ -6,6 +6,7 @@ import { loadConfig } from '../src/config.js';
 import { type DB, openDb } from '../src/db.js';
 import { seedDemo } from '../src/seed.js';
 import { parseAsk } from '../src/routes/mcp.js';
+import { docx } from './doc-fixtures.js';
 
 const env = { NODE_ENV: 'test',  PUBLIC_URL: 'http://localhost:3000', ENCRYPTION_KEY: randomBytes(32).toString('base64'), DEV_LOGIN: 'true', SEED_DEMO: 'false' };
 let app: FastifyInstance;
@@ -816,5 +817,134 @@ describe('serveur MCP : modèles de ligne, automatisations et formulaires', () =
       ['list_forms', { id: secret.page.id }],
     ] as const) expect(failed(await tool(editor, name, args)), name).toBe(true);
     expect(db.prepare('SELECT COUNT(*) AS n FROM base_automations').get()).toEqual({ n: 0 });
+  });
+});
+
+describe('serveur MCP : pièces jointes et icône image', () => {
+  type R = { result?: { isError?: boolean; content: { text: string }[] }; error?: { code: number } };
+  const tool = async (h: Record<string, string>, name: string, args: object) => (await call(h, rpc('tools/call', { name, arguments: args }))).json() as R;
+  const data = (r: R) => JSON.parse(r.result!.content[0]!.text);
+  const text = (r: R) => r.result!.content[0]!.text;
+  const failed = (r: R) => r.error !== undefined || r.result?.isError === true;
+  const publicSpace = () => (db.prepare("SELECT id FROM spaces WHERE visibility = 'public'").get() as { id: string }).id;
+  // PNG 16 x 16 (les icônes font 8 pixels de côté au moins).
+  const PNG = 'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAF0lEQVR4nGP4z8BAEiJN9aiGUQ1DSgMAkPn/Afnh+ngAAAAASUVORK5CYII=';
+
+  it('annonce les outils selon la portée', async () => {
+    const reader = ((await call(await token('reader', ['read']), rpc('tools/list'))).json().result.tools as { name: string }[]).map((t) => t.name);
+    expect(reader).toContain('list_attachments');
+    for (const n of ['upload_attachment', 'delete_attachment', 'set_page_icon_image', 'remove_page_icon_image']) expect(reader).not.toContain(n);
+  });
+
+  it('téléverse en base64, liste, relit les mêmes octets, supprime', async () => {
+    const editor = await token('editor', ['read', 'write']);
+    const page = data(await tool(editor, 'create_page', { spaceId: publicSpace(), title: 'Pièces jointes MCP', text: 'x' })) as { id: string };
+    const content = Buffer.from('Bonjour, ceci est un fichier texte.\n');
+    const up = data(await tool(editor, 'upload_attachment', { id: page.id, name: 'note "piégée"\r\n.txt', contentBase64: content.toString('base64') })) as { id: string; name: string; size: number };
+    expect(up.size).toBe(content.length);
+    expect(up.name).not.toMatch(/[\r\n"]/);
+    const list = data(await tool(editor, 'list_attachments', { id: page.id })) as { items: { id: string }[] };
+    expect(list.items.map((x) => x.id)).toEqual([up.id]);
+    const got = await app.inject({ method: 'GET', url: `/api/v3/attachments/${up.id}`, headers: editor });
+    expect(got.rawPayload.equals(content)).toBe(true);
+    await tool(editor, 'delete_attachment', { attachmentId: up.id });
+    expect((data(await tool(editor, 'list_attachments', { id: page.id })) as { items: unknown[] }).items).toEqual([]);
+  });
+
+  it('adresse : internes, non https, identifiants et doublon base64 et url refusés ; rien n’est enregistré', async () => {
+    const editor = await token('editor', ['read', 'write']);
+    const page = data(await tool(editor, 'create_page', { spaceId: publicSpace(), title: 'Adresses MCP', text: 'x' })) as { id: string };
+    for (const url of ['https://127.0.0.1/a.txt', 'https://10.0.0.5/a.txt', 'https://[::1]/a.txt', 'https://169.254.169.254/latest/meta-data', 'http://example.com/a.txt', 'https://user:pass@example.com/a.txt', 'file:///etc/passwd']) {
+      const r = await tool(editor, 'upload_attachment', { id: page.id, url });
+      expect(failed(r), url).toBe(true);
+    }
+    // Même message quelle que soit la raison : rien ne dit si un nom existe ni vers quoi il pointe.
+    const msg = text(await tool(editor, 'upload_attachment', { id: page.id, url: 'https://127.0.0.1/a.txt' }));
+    expect(msg).toMatch(/^Adresse refusée/);
+    expect(text(await tool(editor, 'upload_attachment', { id: page.id, url: 'https://nom-qui-n-existe-pas.invalid/a.txt' }))).toBe(msg);
+    expect(text(await tool(editor, 'upload_attachment', { id: page.id, url: 'https://example.com:8443/a.txt' }))).toBe(msg);
+    expect(failed(await tool(editor, 'upload_attachment', { id: page.id, contentBase64: 'QQ==', url: 'https://example.com/a' }))).toBe(true);
+    expect(failed(await tool(editor, 'upload_attachment', { id: page.id }))).toBe(true);
+    expect(db.prepare('SELECT COUNT(*) AS n FROM attachments WHERE page_id = ?').get(page.id)).toEqual({ n: 0 });
+  });
+
+  it('icône image : pose, puis retrait ; image invalide refusée', async () => {
+    const editor = await token('editor', ['read', 'write']);
+    const page = data(await tool(editor, 'create_page', { spaceId: publicSpace(), title: 'Icône MCP', text: 'x' })) as { id: string };
+    const set = data(await tool(editor, 'set_page_icon_image', { id: page.id, contentBase64: PNG })) as { icon: string };
+    expect(set.icon).toMatch(/^img:/);
+    expect(failed(await tool(editor, 'set_page_icon_image', { id: page.id, contentBase64: Buffer.from('pas une image').toString('base64') }))).toBe(true);
+    expect(data(await tool(editor, 'remove_page_icon_image', { id: page.id }))).toEqual({ id: page.id, iconImage: null });
+    expect((data(await tool(editor, 'get_page_info', { id: page.id })) as { icon: string }).icon).not.toMatch(/^img:/);
+  });
+
+  it('refus : page d’un espace privé, pièce jointe d’une page illisible', async () => {
+    const admin = await token('admin', ['read', 'write', 'admin']);
+    const editor = await token('editor', ['read', 'write']);
+    const id = `sp-${randomBytes(4).toString('hex')}`;
+    db.prepare("INSERT INTO spaces (id, name, icon, description, visibility, position, created_at, updated_at) VALUES (?, 'Prive', '', '', 'private', 99, ?, ?)").run(id, Date.now(), Date.now());
+    const secret = (await app.inject({ method: 'POST', url: '/api/v3/pages', headers: admin, payload: { spaceId: id, title: 'Secrète' } })).json() as { id: string };
+    const up = data(await tool(admin, 'upload_attachment', { id: secret.id, name: 'secret.txt', contentBase64: Buffer.from('secret').toString('base64') })) as { id: string };
+    expect(failed(await tool(editor, 'list_attachments', { id: secret.id }))).toBe(true);
+    expect(failed(await tool(editor, 'upload_attachment', { id: secret.id, contentBase64: 'QQ==' }))).toBe(true);
+    expect(failed(await tool(editor, 'delete_attachment', { attachmentId: up.id }))).toBe(true);
+    expect(failed(await tool(editor, 'set_page_icon_image', { id: secret.id, contentBase64: PNG }))).toBe(true);
+    expect(db.prepare('SELECT COUNT(*) AS n FROM attachments WHERE id = ?').get(up.id)).toEqual({ n: 1 });
+  });
+});
+
+describe('serveur MCP : blocs synchronisés et import de documents', () => {
+  type R = { result?: { isError?: boolean; content: { text: string }[] }; error?: { code: number } };
+  const tool = async (h: Record<string, string>, name: string, args: object) => (await call(h, rpc('tools/call', { name, arguments: args }))).json() as R;
+  const data = (r: R) => JSON.parse(r.result!.content[0]!.text);
+  const failed = (r: R) => r.error !== undefined || r.result?.isError === true;
+  const publicSpace = () => (db.prepare("SELECT id FROM spaces WHERE visibility = 'public'").get() as { id: string }).id;
+
+  it('bloc synchronisé lisible en Markdown ; source illisible ou inconnue refusée', async () => {
+    const admin = await token('admin', ['read', 'write', 'admin']);
+    const editor = await token('editor', ['read', 'write']);
+    const doc = { type: 'doc', content: [{ type: 'syncedSource', attrs: { blockId: 'blocmcpAAAAAAAAAAAAAAA' }, content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Texte partagé MCP' }] }] }] };
+    const made = await app.inject({ method: 'POST', url: '/api/v3/pages', headers: editor, payload: { spaceId: publicSpace(), title: 'Source synchronisée', content: doc } });
+    expect(made.statusCode).toBe(201);
+    // Une nouvelle page reçoit des identifiants de bloc neufs : on relit celui qui a été enregistré.
+    const blockId = (made.json() as { content: { content: { attrs: { blockId: string } }[] } }).content.content[0]!.attrs.blockId;
+    const b = data(await tool(editor, 'get_synced_block', { id: blockId })) as { id: string; content: string };
+    expect(b.content).toContain('Texte partagé MCP');
+    const id = `sp-${randomBytes(4).toString('hex')}`;
+    db.prepare("INSERT INTO spaces (id, name, icon, description, visibility, position, created_at, updated_at) VALUES (?, 'Prive', '', '', 'private', 99, ?, ?)").run(id, Date.now(), Date.now());
+    const secret = { ...doc, content: [{ ...doc.content[0], attrs: { blockId: 'blocsecretAAAAAAAAAAAA' } }] };
+    const hidden = (await app.inject({ method: 'POST', url: '/api/v3/pages', headers: admin, payload: { spaceId: id, title: 'Source secrète', content: secret } })).json() as { content: { content: { attrs: { blockId: string } }[] } };
+    expect(failed(await tool(editor, 'get_synced_block', { id: hidden.content.content[0]!.attrs.blockId }))).toBe(true);
+    expect(failed(await tool(admin, 'get_synced_block', { id: hidden.content.content[0]!.attrs.blockId }))).toBe(false);
+    expect(failed(await tool(editor, 'get_synced_block', { id: 'inconnu' }))).toBe(true);
+  });
+
+  it('importe un .docx : simulation par défaut, puis import ; rapports', async () => {
+    const editor = await token('editor', ['read', 'write']);
+    const file = docx().toString('base64');
+    const before = (db.prepare('SELECT COUNT(*) AS n FROM pages').get() as { n: number }).n;
+    const dry = data(await tool(editor, 'import_document', { spaceId: publicSpace(), filename: 'essai.docx', contentBase64: file })) as { dryRun: boolean; source: string };
+    expect(dry).toMatchObject({ dryRun: true, source: 'docx' });
+    expect((db.prepare('SELECT COUNT(*) AS n FROM pages').get() as { n: number }).n).toBe(before);
+    const real = data(await tool(editor, 'import_document', { spaceId: publicSpace(), filename: 'essai.docx', contentBase64: file, dryRun: false })) as { id: string; dryRun: boolean };
+    expect(real.dryRun).toBe(false);
+    expect((db.prepare('SELECT COUNT(*) AS n FROM pages').get() as { n: number }).n).toBeGreaterThan(before);
+    expect(JSON.stringify(data(await tool(editor, 'list_imports', {})))).toContain(real.id);
+    expect((data(await tool(editor, 'get_import', { id: real.id })) as { id: string }).id).toBe(real.id);
+    expect(failed(await tool(editor, 'import_document', { spaceId: publicSpace(), contentBase64: Buffer.from('pas un document').toString('base64'), dryRun: false }))).toBe(true);
+  });
+
+  it('refus : import dans un espace sans droit d’écriture, lecteur sans outil', async () => {
+    const editor = await token('editor', ['read', 'write']);
+    const reader = await token('reader', ['read']);
+    const id = `sp-${randomBytes(4).toString('hex')}`;
+    db.prepare("INSERT INTO spaces (id, name, icon, description, visibility, position, created_at, updated_at) VALUES (?, 'Prive', '', '', 'private', 99, ?, ?)").run(id, Date.now(), Date.now());
+    expect(failed(await tool(editor, 'import_document', { spaceId: id, contentBase64: docx().toString('base64'), dryRun: false }))).toBe(true);
+    expect((await tool(reader, 'import_document', { spaceId: publicSpace(), contentBase64: docx().toString('base64') })).error?.code).toBe(-32602);
+    // Page parente d'un autre espace : refusée avant tout envoi.
+    const other = data(await tool(await token('admin', ['read', 'write', 'admin']), 'create_space', { name: 'Autre MCP', access: 'everyone' })) as { id: string };
+    const parent = data(await tool(editor, 'create_page', { spaceId: other.id, title: 'Parent ailleurs', text: 'x' })) as { id: string };
+    expect(failed(await tool(editor, 'import_document', { spaceId: publicSpace(), parentId: parent.id, contentBase64: docx().toString('base64'), dryRun: false }))).toBe(true);
+    expect((db.prepare('SELECT COUNT(*) AS n FROM pages WHERE parent_id = ?').get(parent.id) as { n: number }).n).toBe(0);
   });
 });
