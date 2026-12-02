@@ -689,6 +689,24 @@ describe('Kanban et bloc intégré', () => {
     expect(after.every((v) => v.config.type === 'table' && v.config.groupBy === undefined)).toBe(true);
   });
 
+  it('colonnes des cartes : Kanban seulement, colonnes de la base, sans doublon ; retirées avec la colonne, remappées à la duplication', async () => {
+    const { ed, id, status, multi, txt } = await board();
+    expect((await post(ed, id, { type: 'table', cardFields: [txt] })).statusCode).toBe(400);
+    expect((await post(ed, id, { type: 'kanban', groupBy: status.id, cardFields: ['fantome'] })).statusCode).toBe(400);
+    expect((await post(ed, id, { type: 'kanban', groupBy: status.id, cardFields: [txt, txt] })).statusCode).toBe(400);
+    expect((await post(ed, id, { type: 'kanban', groupBy: status.id, cardFields: Array(9).fill(txt) })).statusCode).toBe(400);
+    expect((await post(ed, id, { type: 'kanban', groupBy: status.id, cardFields: [multi.id, txt] })).statusCode).toBe(201);
+    type V = { config: { type: string; cardFields?: string[] } };
+    const kanban = () => get(ed, id).then((b) => (b.views as V[]).find((v) => v.config.type === 'kanban')!);
+    expect((await kanban()).config.cardFields).toEqual([multi.id, txt]);
+    const dup = (await call(ed, 'POST', `/api/v3/pages/${id}/duplicate`)).json() as { id: string };
+    const copy = await get(ed, dup.id);
+    const copyMulti = copy.properties.find((p) => p.name === 'Tags')!;
+    expect((copy.views as V[]).find((v) => v.config.type === 'kanban')!.config.cardFields).toEqual([copyMulti.id, copy.properties[0]!.id]);
+    expect((await call(ed, 'DELETE', `/api/v3/bases/${id}/properties/${multi.id}`)).statusCode).toBe(204);
+    expect((await kanban()).config.cardFields).toEqual([txt]);
+  });
+
   it('déplacer une carte, c’est modifier la cellule de rangement ; une option inconnue est refusée', async () => {
     const { ed, id, status } = await board();
     const row = (await call(ed, 'POST', `/api/v3/bases/${id}/rows`, { values: { [status.id]: status.options[0]!.id } })).json() as { id: string };

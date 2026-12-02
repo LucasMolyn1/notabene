@@ -6,6 +6,10 @@ La version de référence est le champ `version` de `package.json` ; le premier 
 
 ## Non publié
 
+### Ajouté
+- **Base modifiable dans une page** : le bloc « base » permet désormais de modifier les cellules et les cartes, d'ajouter des lignes, de glisser les cartes du Kanban, de changer de vue et d'ouvrir une ligne dans un panneau latéral, avec les droits de la base. Calendrier, chronologie et graphique y restent en lecture seule.
+- **Propriétés des cartes** : chaque vue Kanban choisit les colonnes montrées sur ses cartes (8 au plus).
+
 ## [3.21.1] - 2026-12-01
 
 ### Ajouté

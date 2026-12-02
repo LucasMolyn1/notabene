@@ -1658,11 +1658,56 @@ button.tl-name:hover { background: var(--hover); }
 .tasks-spaces { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin-top: 4px; }
 .tasks-spaces a { color: var(--accent-text); text-decoration: underline; text-underline-offset: 2px; }
 
-/* Bloc base dans une page */
-.base-block { margin: 12px 0; border: 1px solid var(--border-strong); border-radius: var(--radius); overflow: hidden; background: var(--bg); }
-.base-block .bt-mini { margin: 0; border: 0; border-radius: 0; max-height: 360px; }
-.base-block .bt-lane { flex-basis: 220px; max-height: 320px; }
-.base-block .bt-board { padding: 8px; }
+/* Bloc base dans une page : modifiable comme en pleine page, hauteur bornée et défilement interne (la page ne défile pas en largeur). */
+.base-block { position: relative; margin: 12px 0; border: 1px solid var(--border-strong); border-radius: var(--radius); background: var(--bg); white-space: normal; font-size: 14px; line-height: 1.45; min-width: 0; max-width: 100%; }
+.base-block.ProseMirror-selectednode { outline: 2px solid var(--accent); outline-offset: 2px; }
+.bb-grip { position: absolute; top: 8px; left: 6px; z-index: 2; display: grid; place-items: center; width: 22px; height: 26px; border-radius: 5px; color: var(--text-3); cursor: grab; }
+.bb-grip:hover { background: var(--hover); color: var(--text-2); }
+.bb-zone { min-width: 0; }
+.bb-body { padding: 8px 10px 6px 32px; min-width: 0; }
+.bb-head { display: flex; align-items: center; gap: 8px; min-height: 30px; margin-bottom: 4px; min-width: 0; }
+.bb-title { display: inline-flex; align-items: center; gap: 6px; min-width: 0; font-weight: 650; font-size: 15px; color: var(--text); text-decoration: none; border-radius: 5px; padding: 2px 4px; }
+.prose .bb-title { color: var(--text); text-decoration: none; }
+.bb-title:hover .bb-title-text { text-decoration: underline; text-underline-offset: 3px; }
+.bb-title-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bb-toolbar { margin-bottom: 6px; gap: 6px; }
+.bb-note { margin: 0 0 6px; font-size: 13px; }
+.bb-view { max-height: 520px; overflow: auto; overscroll-behavior: contain; border: 1px solid var(--border-strong); border-radius: var(--radius); background: var(--bg); min-width: 0; }
+.bb-view:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.bb-view .bt-scroll { overflow: visible; max-height: none; border: 0; border-radius: 0; }
+.bb-view .bt-board { overflow: visible; padding: 8px; width: max-content; min-width: 100%; }
+.bb-view .bt-lane { max-height: none; }
+.bb-view .tl-scroll { height: 420px; min-height: 0; }
+.bb-view > :not(.bt-scroll) { padding: 6px; }
+.bb-view > .bt-board { padding: 8px; }
+.bb-foot { margin-top: 6px; }
+.base-block ul { padding-left: 0; }
+.base-block li + li { margin-top: 0; }
+/* Le style des tableaux de texte (.prose table) ne s'applique pas au tableau de la base. */
+.base-block .bt-table { border-collapse: separate; table-layout: auto; font-size: 14px; }
+.base-block .bt-table th, .base-block .bt-table td { border: 0; border-bottom: 1px solid var(--border); border-right: 1px solid var(--border); padding: 0; vertical-align: middle; }
+.base-block .bt-table .bt-th { position: sticky; border-bottom-color: var(--border-strong); }
+.base-block .bt-table .bt-th:first-child, .base-block .bt-table .bt-cell:first-child { position: sticky; }
+.base-block .bt-table td.bt-cell:not(:has(.bt-cell-btn)) { padding: 4px 10px; }
+.base-block .ro-badge { flex: none; }
+@media (max-width: 640px) {
+  .bb-body { padding: 6px 6px 6px 28px; }
+  .bb-grip { left: 3px; }
+  .bb-view { max-height: 440px; }
+  .bb-toolbar .bt-tools .bt-sec { display: inline-flex; }
+}
+
+/* Panneau latéral d'une ligne (bloc base) */
+.bb-panel { position: fixed; top: 0; right: 0; bottom: 0; z-index: 55; width: min(440px, 100vw); display: flex; flex-direction: column; background: var(--elevated); color: var(--text); border-left: 1px solid var(--border-strong); box-shadow: var(--shadow); }
+.bb-panel-body { flex: 1; overflow: auto; padding: 14px 16px 20px; display: grid; gap: 10px; align-content: start; }
+.bb-panel-head { display: flex; align-items: flex-start; gap: 8px; }
+.bb-panel-title { flex: 1; min-width: 0; margin: 0; font-size: 20px; line-height: 1.3; overflow-wrap: anywhere; }
+.bb-panel-base { margin: 0; font-size: 13px; }
+.bb-props { width: 100%; table-layout: fixed; }
+.bb-props th.bb-prop-name { width: 38%; text-align: left; font-weight: 500; color: var(--text-2); padding: 6px 8px 6px 0; vertical-align: middle; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+.bb-props .bt-cell { border-right: 0; max-width: none; }
+.bb-props .bt-cell:first-child { position: static; }
+.bb-panel-foot { display: flex; justify-content: flex-start; padding-top: 4px; }
 .field > label { font-size: 12.5px; font-weight: 500; color: var(--text-2); }
 
 /* Export ZIP : choix du format */

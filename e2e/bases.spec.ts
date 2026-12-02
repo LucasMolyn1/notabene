@@ -263,9 +263,9 @@ test('un bloc affiche une base dans une page, avec les droits du lecteur', async
 
   await loginUi(page, ADMIN.email, ADMIN.password);
   await page.goto(`/p/${host.id}`);
-  await expect(page.getByRole('table', { name: /Aperçu de la base/ })).toBeVisible();
+  await expect(page.getByRole('table', { name: /Lignes de la base Base du bloc e2e/ })).toBeVisible();
   await expect(page.getByText('Ligne du bloc')).toBeVisible();
-  await expect(page.getByRole('link', { name: 'Ouvrir la base' })).toBeVisible();
+  await expect(page.getByRole('link', { name: /Base du bloc e2e \(ouvrir en pleine page\)/ })).toBeVisible();
 
   const ctx = await sessionContext(browser, 'bloc.other@e2e.test', PASSWORD);
   const other = await ctx.newPage();
