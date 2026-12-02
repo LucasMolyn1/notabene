@@ -13,7 +13,7 @@ import {
   cascadeShift, MAX_BLOCKERS, MAX_DEPTH, MAX_SHIFT_DEPTH, MAX_SHIFT_ROWS, setBlockers, setParent, settingsOf, updateSettings,
 } from '../lib/base-project.js';
 import {
-  cleanName, addProperty, addRow, addView, checkViewConfig, createBase, MAX_DELETE, MAX_LINKS, MAX_PROPERTIES, MAX_RELATIONS, MAX_ROLLUPS, MAX_ROWS,
+  cleanName, addProperty, addRow, addView, checkViewConfig, createBase, moveRow, MAX_DELETE, MAX_LINKS, MAX_PROPERTIES, MAX_RELATIONS, MAX_ROLLUPS, MAX_ROWS,
   optionSchema, patchRow, presentProperties, presentRows, propertiesOf, PROPERTY_TYPES, reindexBase, relationInput, removeProperty, removeRows,
   rollupInput, rowCount, rowPage, MAX_ROW_PAGE, toCsv, touchBase, uniqueIdInput, updateProperty, viewConfigSchema, viewsOf, type Ctx,
 } from '../lib/bases.js';
@@ -58,6 +58,8 @@ const rowBody = z.object({
 });
 // Création : `templateId` facultatif (modèle de la même base) ; ses valeurs d'abord, `values` par-dessus.
 const rowCreateBody = rowBody.extend({ templateId: idSchema.optional() });
+// Modification : `after` place la ligne juste après une ligne de la même base (null : en tête). Ordre manuel, positions calculées serveur.
+const rowPatchBody = rowBody.extend({ after: idSchema.nullable().optional() });
 const templateName = cleanName(MAX_TEMPLATE_NAME);
 const templateBody = z.object({ name: templateName, values: values.default({}) }).strict();
 const templatePatch = z.object({ name: templateName.optional(), values: values.optional() }).strict();
@@ -213,9 +215,12 @@ export default async function baseRoutes(app: FastifyInstance) {
   // ----- Lignes -----
   // Écriture d'une ligne : cellules, puis parent et dépendances, puis décalage en cascade, le tout dans une transaction (un refus
   // à n'importe quelle étape n'écrit rien, ni dans cette base ni dans une base liée).
-  const writeRow = (ctx: Ctx, rowId: string | null, b: z.output<typeof rowCreateBody>, uid: string | null) => db.transaction(() => {
+  const writeRow = (ctx: Ctx, rowId: string | null, b: z.output<typeof rowCreateBody> & { after?: string | null }, uid: string | null) => db.transaction(() => {
     const start = rowId === null && b.templateId ? valuesFromTemplate(ctx, b.templateId, b.values) : b.values;
-    const id = rowId === null ? addRow(ctx, start, uid).id : patchRow(ctx, rowId, b.values, uid).id;
+    // Déplacement seul : ni cellule ni date de modification touchées.
+    const moveOnly = rowId !== null && b.after !== undefined && !Object.keys(b.values).length && b.parentId === undefined && b.blockedBy === undefined;
+    const id = rowId === null ? addRow(ctx, start, uid).id : moveOnly ? rowId : patchRow(ctx, rowId, b.values, uid).id;
+    if (b.after !== undefined) moveRow(db, ctx.baseId, id, b.after);
     if (b.parentId !== undefined) setParent(ctx, id, b.parentId);
     if (b.blockedBy !== undefined) setBlockers(ctx, id, b.blockedBy);
     return { id, shifted: cascadeShift(ctx, id, uid) };
@@ -242,10 +247,10 @@ export default async function baseRoutes(app: FastifyInstance) {
   });
 
   // Réponse : la ligne (champs à la racine, comme avant), plus `row` (la même) et `shifted` (lignes décalées en cascade). Ajout compatible.
-  app.patch('/bases/:id/rows/:rowId', { ...write, schema: { tags, summary: 'Modifier une ligne : cellules (null efface), ligne parente, lignes bloquantes', params: rowParams, body: rowBody } }, async (req) => {
+  app.patch('/bases/:id/rows/:rowId', { ...write, schema: { tags, summary: 'Modifier une ligne : cellules (null efface), ligne parente, lignes bloquantes, ordre (after)', params: rowParams, body: rowPatchBody } }, async (req) => {
     const p = req.params as z.output<typeof rowParams>;
     const page = openBase(req, p.id, 'write');
-    const b = req.body as z.output<typeof rowBody>;
+    const b = req.body as z.output<typeof rowPatchBody>;
     const ctx = ctxOf(req, page);
     const before = rowVals(page.id, p.rowId);
     const { id, shifted } = writeRow(ctx, p.rowId, b, userId(req));
@@ -253,7 +258,7 @@ export default async function baseRoutes(app: FastifyInstance) {
     const after = rowVals(page.id, id);
     const diff = new Set([...Object.keys(before), ...Object.keys(after)].filter((k) => JSON.stringify(before[k]) !== JSON.stringify(after[k])));
     if (diff.size) app.automations.rowWritten(page.id, id, diff, userId(req));
-    if (diff.size || shifted.length) auditThrottled(db, req, 'base.row.update', page.id, [...diff], detail(page, { rowId: id }));
+    if (diff.size || shifted.length || b.after !== undefined) auditThrottled(db, req, 'base.row.update', page.id, [...diff], detail(page, { rowId: id, ...(b.after !== undefined ? { after: b.after } : {}) }));
     changed(req, page, indexedBy(page.id, b.values, shifted.length));
     changedOthers(req, ctx);
     const all = presentRows(ctx, propertiesOf(db, page.id), !!req.auth, [id, ...shifted]);

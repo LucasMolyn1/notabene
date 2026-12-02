@@ -1,5 +1,6 @@
 // Kanban d'une base : une colonne par option de la colonne de rangement, une carte par ligne. Déplacer une carte (glisser à la souris,
-// ou « Déplacer vers » dans le menu de la carte au clavier) modifie la cellule de rangement. Le menu d'une colonne (ou le glisser de
+// ou « Déplacer vers » dans le menu de la carte au clavier) modifie la cellule de rangement ; sans tri dans la vue, la carte se dépose
+// à une place précise (ordre manuel, « Monter » / « Descendre » au clavier), en une seule requête. Le menu d'une colonne (ou le glisser de
 // son en-tête) modifie les options de la colonne de rangement ; « Masquer » ne touche que la vue. Aucune valeur n'est insérée comme HTML.
 import { h, uid } from './util.js';
 import { icon } from './icons.js';
@@ -35,6 +36,7 @@ export function cardFields(props, c) {
  *   baseId: string, data: any, rows: any[], config: any, canWrite: boolean, laneShown: Map<any, number>, pageSize: number,
  *   display: (p: any, v: any) => any, openBtn: (row: any, cls?: string) => HTMLElement, editCell: (cell: HTMLElement, row: any, p: any) => void,
  *   commit: (row: any, p: any, value: any) => any, announce: (text: string) => void, focusCard: (rowId: string) => void,
+ *   canReorder: boolean, reorder: (row: any, target: any, before: boolean, values?: any) => void, focusMore: (rowId: string) => void,
  *   rowButtons: () => any[], runButton: (b: any, row: any) => void, removeRow: (row: any) => void, addRow: (values: any) => void, rerender: () => void,
  *   saveOptions: (p: any, options: any[], message: string) => Promise<boolean>, setConfig: (next: any) => void, focusLane: (key: string) => void,
  * }} ctx
@@ -56,6 +58,17 @@ export function boardEl(ctx) {
     ctx.commit(row, g, laneId);
   };
 
+  /** Cartes d'une colonne, dans l'ordre affiché. */
+  const laneRows = (laneId) => rows.filter((r) => (r.values[g.id] ?? null) === laneId);
+  /** « Monter » / « Descendre » : échange avec la carte voisine de la même colonne. */
+  const step = (row, lane, dir) => {
+    const list = laneRows(lane.id);
+    const target = list[list.findIndex((r) => r.id === row.id) + dir];
+    if (!target) return;
+    ctx.focusMore(row.id);
+    ctx.reorder(row, target, dir < 0);
+  };
+
   const card = (row, lane) => {
     const title = textOf(titleProp, row.values[titleProp.id]) || 'Sans titre';
     const head = h('div', { class: 'bt-card-head' });
@@ -70,6 +83,15 @@ export function boardEl(ctx) {
       canWrite && h('button', {
         class: 'icon-btn bt-card-menu', 'aria-label': `Actions de la carte ${title}`, title: 'Déplacer ou supprimer',
         onClick: (e) => openMenu(e.currentTarget, [
+          ...(ctx.canReorder ? (() => {
+            const list = laneRows(lane.id);
+            const i = list.findIndex((r) => r.id === row.id);
+            return [
+              { label: 'Monter', disabled: i <= 0, onClick: () => step(row, lane, -1) },
+              { label: 'Descendre', disabled: i < 0 || i >= list.length - 1, onClick: () => step(row, lane, 1) },
+              { sep: true },
+            ];
+          })() : []),
           { heading: 'Déplacer vers' },
           ...lanes.map((l) => ({ label: l.label, checked: l.id === lane.id, onClick: () => move(row, l.id) })),
           buttons.length > 0 && { sep: true },
@@ -243,17 +265,36 @@ export function boardEl(ctx) {
       inLane.length > cap && h('button', { class: 'btn btn-ghost btn-sm', onClick: () => { laneShown.set(lane.id, cap + pageSize); ctx.rerender(); } }, `Afficher ${Math.min(pageSize, inLane.length - cap)} cartes de plus (${cap} sur ${inLane.length})`),
       canWrite && h('button', { class: 'btn btn-ghost btn-sm bt-lane-add', disabled: data.rows.length >= data.limits.rows, onClick: () => ctx.addRow(lane.id ? { [g.id]: lane.id } : {}) }, icon('plus', 14), `Nouvelle carte (${lane.label})`));
     if (canWrite) {
+      // Ordre manuel : carte survolée et moitié (au-dessus ou au-dessous), marquée par un trait.
+      let mark = null;
+      const clear = () => { mark?.classList.remove('bt-drop-before', 'bt-drop-after'); mark = null; };
+      const spot = (e) => {
+        if (!ctx.canReorder) return null;
+        const li = /** @type {HTMLElement | null} */ (/** @type {HTMLElement} */ (e.target).closest?.('li.bt-card'));
+        const target = li && rows.find((r) => r.id === li.dataset.row);
+        if (li && target) { const r = li.getBoundingClientRect(); return { li, target, before: e.clientY < r.top + r.height / 2 }; }
+        // Ailleurs dans la colonne : après la dernière carte affichée.
+        const last = /** @type {HTMLElement | null} */ (list.querySelector('li.bt-card:last-child'));
+        const lastRow = last && rows.find((r) => r.id === last.dataset.row);
+        return last && lastRow ? { li: last, target: lastRow, before: false } : null;
+      };
       laneEl.addEventListener('dragover', (e) => {
         const types = e.dataTransfer.types;
-        if (types.includes(CARD_TYPE)) laneEl.classList.add('over');
+        if (types.includes(CARD_TYPE)) {
+          laneEl.classList.add('over');
+          const s = spot(e);
+          clear();
+          if (s) { mark = s.li; mark.classList.add(s.before ? 'bt-drop-before' : 'bt-drop-after'); }
+        }
         else if (types.includes(LANE_TYPE)) laneEl.classList.add('lane-over');
         else return;
         e.preventDefault();
         e.dataTransfer.dropEffect = 'move';
       });
-      laneEl.addEventListener('dragleave', (e) => { if (!laneEl.contains(/** @type {Node | null} */ (e.relatedTarget))) laneEl.classList.remove('over', 'lane-over'); });
+      laneEl.addEventListener('dragleave', (e) => { if (!laneEl.contains(/** @type {Node | null} */ (e.relatedTarget))) { laneEl.classList.remove('over', 'lane-over'); clear(); } });
       laneEl.addEventListener('drop', (e) => {
         laneEl.classList.remove('over', 'lane-over');
+        clear();
         if (e.dataTransfer.types.includes(LANE_TYPE)) {
           e.preventDefault();
           let drag = null;
@@ -270,7 +311,14 @@ export function boardEl(ctx) {
         let drop = null;
         try { drop = JSON.parse(e.dataTransfer.getData(CARD_TYPE)); } catch { /* donnée étrangère */ }
         const row = drop?.baseId === baseId ? data.rows.find((r) => r.id === drop.rowId) : null;
-        if (row) move(row, lane.id);
+        if (!row) return;
+        const s = spot(e);
+        if (!s || s.target.id === row.id) { move(row, lane.id); return; }
+        // Place précise, et colonne s'il y a lieu : une seule requête.
+        const changes = (row.values[g.id] ?? null) !== lane.id;
+        ctx.focusCard(row.id);
+        if (changes) ctx.announce(`Carte « ${textOf(titleProp, row.values[titleProp.id]) || 'Sans titre'} » déplacée vers ${lane.label}`);
+        ctx.reorder(row, s.target, s.before, changes ? { [g.id]: lane.id } : null);
       });
     }
     return laneEl;

@@ -828,6 +828,34 @@ export function patchRow(ctx: Ctx, rowId: string, patch: Record<string, unknown>
   })();
 }
 
+/**
+ * Ordre manuel : place la ligne juste après `after` (ligne de la même base) ou en tête (null). Les positions sont recalculées ici,
+ * dans une transaction, sur l'ordre de lecture (position, création, identifiant) : jamais un nombre venu du client. Le parent ne
+ * change pas ; l'ordre entre lignes sœurs suit l'ordre global.
+ */
+export function moveRow(db: DB, baseId: string, rowId: string, after: string | null): void {
+  db.transaction(() => {
+    const ids = (db.prepare('SELECT id FROM base_rows WHERE base_id = ? ORDER BY position, created_at, id').all(baseId) as { id: string }[]).map((r) => r.id);
+    const from = ids.indexOf(rowId);
+    if (from < 0) throw new HttpError(404, 'Ligne introuvable');
+    if (after === rowId) throw new HttpError(400, 'Une ligne ne peut pas être placée après elle-même');
+    ids.splice(from, 1);
+    let to = 0;
+    if (after !== null) {
+      const i = ids.indexOf(after);
+      if (i < 0) throw new HttpError(400, 'Ligne de référence introuvable dans cette base');
+      // Sous-éléments actifs : on se place parmi ses lignes sœurs seulement.
+      const parentOf = db.prepare('SELECT parent_id FROM base_rows WHERE id = ?').pluck();
+      const subitems = db.prepare('SELECT subitems FROM base_settings WHERE base_id = ?').pluck().get(baseId);
+      if (subitems && parentOf.get(after) !== parentOf.get(rowId)) throw new HttpError(400, 'La ligne de référence n’a pas le même parent');
+      to = i + 1;
+    }
+    ids.splice(to, 0, rowId);
+    const upd = db.prepare('UPDATE base_rows SET position = ? WHERE id = ? AND position IS NOT ?');
+    ids.forEach((id, i) => upd.run(i, id, i));
+  })();
+}
+
 /** Lignes demandées et tous leurs sous-éléments (de la même base). */
 export function withDescendants(db: DB, baseId: string, ids: string[]): string[] {
   return (db.prepare(`WITH RECURSIVE t(id) AS (

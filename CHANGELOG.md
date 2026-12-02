@@ -7,6 +7,7 @@ La version de référence est le champ `version` de `package.json` ; le premier 
 ## Non publié
 
 ### Ajouté
+- **Ordre manuel des cartes et des lignes** : une carte du Kanban se dépose à une place précise (trait d'insertion), dans sa colonne ou une autre, en une seule requête ; une ligne du tableau se déplace avec sa poignée. Au clavier, « Monter » et « Descendre » dans le menu de la carte ou de la ligne. Sans effet quand la vue est triée. API : `PATCH /bases/:id/rows/:rowId` accepte `after` (ligne de la même base, ou `null` pour la tête) ; les positions sont recalculées par le serveur, sans déclencher les automatisations de modification de cellule.
 - **MCP, sous-éléments et dépendances** : `create_row` et `update_row` acceptent `parentRowId` et `blockedBy` ; `query_rows` les renvoie et filtre par `parent`.
 - **Base modifiable dans une page** : le bloc « base » permet désormais de modifier les cellules et les cartes, d'ajouter des lignes, de glisser les cartes du Kanban, de changer de vue et d'ouvrir une ligne dans un panneau latéral, avec les droits de la base. Calendrier, chronologie et graphique y restent en lecture seule.
 - **Propriétés des cartes** : chaque vue Kanban choisit les colonnes montrées sur ses cartes (8 au plus).
