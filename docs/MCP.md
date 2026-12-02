@@ -76,7 +76,7 @@ Claude Desktop parle MCP en stdio : un petit lanceur relaie vers `https://votre-
 | `create_base`, `update_base_settings` | write | créer une base (colonnes, vues) ; réglages |
 | `add_property`, `update_property`, `delete_property` | write | colonnes, dont couleurs d'options, relations et cumuls |
 | `create_view`, `update_view`, `delete_view` | write | vues (tableau, kanban, chronologie, calendrier, graphique) |
-| `create_row`, `update_row`, `delete_rows` | write | lignes ; `update_row` modifie aussi le contenu de la ligne (Markdown) |
+| `create_row`, `update_row`, `delete_rows` | write | lignes ; `update_row` modifie aussi le contenu de la ligne (Markdown) ; `parentRowId` (sous-éléments) et `blockedBy` (dépendances), `query_rows` filtre par `parent` |
 | `list_row_templates` | read | modèles de ligne |
 | `create_row_template`, `update_row_template`, `delete_row_template` | write | modèles de ligne |
 | `list_automations`, `list_automation_runs` | write | automatisations et dernières exécutions |
