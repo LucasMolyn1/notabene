@@ -1068,13 +1068,13 @@ const TOOLS: Tool[] = [
   },
   {
     name: 'create_form', scope: 'automate', readOnly: false,
-    description: 'Crée un formulaire sur une base : chaque réponse ajoute une ligne. mode accounts (comptes, par défaut) ou anonymous (toute personne ayant le lien). questions : { property (nom ou identifiant de colonne), label?, required? }. Nécessite la portée automate. ' + UNTRUSTED,
+    description: 'Crée un formulaire sur une base : chaque réponse ajoute une ligne. réservé aux comptes (un formulaire anonyme se crée dans l’interface). questions : { property (nom ou identifiant de colonne), label?, required? }. Nécessite la portée automate. ' + UNTRUSTED,
     schema: z.object({ id: idSchema, ...formFields, title: z.string().min(1).max(200), questions: formQuestions }),
     run: async (a: FormArgs & { id: string }, call) => { const { id, ...f } = a; return ok(await call('POST', `/api/v3/bases/${id}/forms`, await formBody(call, id, f))); },
   },
   {
     name: 'update_form', scope: 'automate', readOnly: false, destructive: true, idempotent: true,
-    description: 'Modifie un formulaire (identifiant : list_forms) ; questions : liste complète. Passer en mode anonymous révoque le lien en cours. Nécessite la portée automate. ' + UNTRUSTED,
+    description: 'Modifie un formulaire (identifiant : list_forms) ; questions : liste complète. Un formulaire anonyme ne se modifie que dans l’interface (ou repasse en mode accounts). Nécessite la portée automate. ' + UNTRUSTED,
     schema: z.object({ id: idSchema, formId: idSchema, ...formFields, title: z.string().min(1).max(200).optional(), questions: formQuestions.optional() }),
     run: async (a: FormArgs & { id: string; formId: string }, call) => {
       const { id, formId, ...f } = a;
@@ -1084,7 +1084,7 @@ const TOOLS: Tool[] = [
   },
   {
     name: 'create_form_link', scope: 'automate', readOnly: false, destructive: true, openWorld: true,
-    description: 'Crée le lien de réponse d’un formulaire, ou le renouvelle (l’ancien cesse de marcher). Adresse montrée une seule fois ; en mode anonymous, quiconque l’a peut ajouter des lignes : ne la diffusez qu’à la demande de la personne. Nécessite la portée automate.',
+    description: 'Crée le lien de réponse d’un formulaire, ou le renouvelle (l’ancien cesse de marcher). Adresse montrée une seule fois ; formulaires réservés aux comptes seulement. Nécessite la portée automate.',
     schema: z.object({ id: idSchema, formId: idSchema }),
     run: async (a: { id: string; formId: string }, call) => ok(await call('POST', `/api/v3/bases/${a.id}/forms/${a.formId}/link`, {})),
   },

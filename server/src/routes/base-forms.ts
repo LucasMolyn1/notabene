@@ -66,6 +66,10 @@ export default async function baseFormRoutes(app: FastifyInstance) {
   };
   // Session web, ou jeton « automate ». Sur une base à accès restreint, un jeton ne fait rien : même une confirmation déjà
   // donnée en session ne lui permet ni de rouvrir un lien révoqué ni de changer le mode ou les questions.
+  // Mode anonyme (écriture sans compte, qui survit au jeton) : réglé et publié depuis la session web seulement.
+  const tokenNotAnonymous = (isToken: boolean, mode: string | undefined) => {
+    if (isToken && mode === 'anonymous') throw new HttpError(403, 'Un formulaire anonyme se règle depuis la session web');
+  };
   const tokenNotOnRestricted = (isToken: boolean, pageId: string) => {
     if (isToken && restrictionKey(db, pageId) !== null) throw new HttpError(403, 'Un formulaire sur une base à accès restreint se règle depuis la session web');
   };
@@ -107,6 +111,7 @@ export default async function baseFormRoutes(app: FastifyInstance) {
     tokenNotOnRestricted(isToken, page.id);
     assertAvailable(page);
     const b = req.body as z.output<typeof createBody>;
+    tokenNotAnonymous(isToken, b.mode);
     const key = confirmRestriction(db, page.id, b.confirmRestricted, null);
     const form = saveForm(db, page.id, req.auth!.user.id, b, key, null);
     audit(db, req, 'base.form.create', page.id, { formId: form.id, mode: form.mode, questions: b.questions.length, restricted: key !== null });
@@ -125,6 +130,7 @@ export default async function baseFormRoutes(app: FastifyInstance) {
     if (inPersonalSpace(db, page.id)) throw new HttpError(409, 'Pas de formulaire dans un espace personnel', { reason: 'personal' });
     const cur = formById(db, page.id, p.fid);
     const b = req.body as z.output<typeof patchBody>;
+    tokenNotAnonymous(isToken, b.mode ?? cur.mode);
     // Ouvrir à l'anonyme est une décision qui demande les réglages actifs ; le lien en cours est révoqué (saveForm).
     const opening = opensToAnonymous(b, cur);
     if (opening) assertAvailable(page);
@@ -158,6 +164,7 @@ export default async function baseFormRoutes(app: FastifyInstance) {
     tokenNotOnRestricted(isToken, page.id);
     assertAvailable(page);
     const form = formById(db, page.id, p.fid);
+    tokenNotAnonymous(isToken, form.mode);
     const key = confirmRestriction(db, page.id, (req.body as z.output<typeof linkBody>)?.confirmRestricted, form);
     const { token, rotated } = createOrRotateLink(db, form, key, req.auth!.user.id);
     audit(db, req, rotated ? 'base.form.link.rotate' : 'base.form.link.create', page.id, { formId: form.id, mode: form.mode });

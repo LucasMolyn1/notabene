@@ -882,6 +882,10 @@ describe('serveur MCP : modèles de ligne, automatisations et formulaires', () =
       expect((data(await tool(auto, 'create_form_link', { id: b.id, formId: form.id })) as { url: string }).url).toContain('/form/');
     }
 
+    // Mode anonyme : jamais par jeton.
+    const anon = await app.inject({ method: 'POST', url, headers: auto, payload: { title: 'X', mode: 'anonymous', questions: [{ propertyId: tache }] } });
+    expect(anon.statusCode).toBe(403);
+
     // Jeton limité à des espaces : refusé malgré la portée.
     const space = (db.prepare("SELECT space_id AS s FROM pages WHERE id = ?").get(b.id) as { s: string }).s;
     const limited = await token('editor', ['read', 'write', 'automate'], [space]);

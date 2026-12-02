@@ -136,7 +136,7 @@ Créer, modifier ou réactiver des automatisations (`create_automation`, `update
 Par choix de sécurité, ces actions ne se font pas par jeton (ni donc par MCP) :
 
 - **webhooks d'automatisation** : créer, modifier ou réactiver une automatisation à webhook, voir ou renouveler son secret ;
-- **formulaires sur une base à accès restreint** : la confirmation d'exposition ;
+- **formulaires anonymes** (création, bascule, modification, lien) et **formulaires sur une base à accès restreint** ;
 - **partage public** d'une page ou d'un espace.
 
 Ne sont pas exposés non plus : administration (comptes, groupes, rôles), jetons d'API, authentification (SSO, TOTP), SCIM, webhooks d'instance, réglages de l'instance, journal d'audit.
