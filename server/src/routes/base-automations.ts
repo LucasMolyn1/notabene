@@ -5,7 +5,7 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { can, guard, requireAuth } from '../auth/context.js';
-import { loadWritablePage, readableSpaceIds, refuseSpaceLimitedToken } from '../lib/access.js';
+import { loadWritablePage, readableSpaceIds, refuseSpaceLimitedToken, requireAutomate } from '../lib/access.js';
 import { audit } from '../lib/audit.js';
 import {
   actionsInput, automationById, automationsOf, MAX_ACTIONS, MAX_AUTOMATIONS, MAX_BASE_RUNS_PER_MINUTE, MAX_FAILURES, MAX_FILTERS,
@@ -38,11 +38,14 @@ export default async function baseAutomationRoutes(app: FastifyInstance) {
   // Dans un espace personnel le journal ne garde pas de détail (comme pour les bases).
   const detail = (page: PageRow, meta: Record<string, unknown>) => (inPersonalSpace(db, page.id) ? undefined : meta);
   // Une automatisation tourne seule, avec tous les droits de son auteur, même après l'expiration du jeton qui l'aurait créée :
-  // la créer, changer ce qu'elle fait ou la réactiver est réservé à une personne connectée (comme les formulaires). Un jeton
-  // (API, connecteur MCP) peut la lire, la mettre en pause, la renommer, la supprimer et cliquer un bouton de ligne ; le secret
-  // d'un webhook ne se renouvelle (et ne se montre) que dans la session web.
+  // la créer, changer ce qu'elle fait ou la réactiver demande la session web ou un jeton portant la portée « automate »
+  // (requireAutomate). Tout jeton qui écrit peut la lire, la mettre en pause, la renommer, la supprimer, cliquer un bouton de
+  // ligne. Les webhooks (envoi vers l'extérieur) et leur secret restent réservés à la session web.
   const needSession = (req: FastifyRequest) => {
-    if (requireAuth(req).via !== 'session') throw new HttpError(403, 'Une automatisation se crée, se modifie et se réactive depuis la session web');
+    if (requireAuth(req).via !== 'session') throw new HttpError(403, 'Le secret d’un webhook ne se renouvelle que depuis la session web');
+  };
+  const noWebhook = (isToken: boolean, actions: { type: string }[] | undefined) => {
+    if (isToken && actions?.some((a) => a.type === 'webhook')) throw new HttpError(403, 'Une automatisation à webhook se crée, se modifie et se réactive depuis la session web');
   };
   const limits = {
     automations: MAX_AUTOMATIONS, actions: MAX_ACTIONS, filters: MAX_FILTERS, recipients: MAX_RECIPIENTS, rowsPerRun: MAX_ROWS_TOUCHED,
@@ -79,9 +82,10 @@ export default async function baseAutomationRoutes(app: FastifyInstance) {
   }, async (req, reply) => {
     // Une automatisation s'exécute avec les droits de son auteur : un jeton limité à certains espaces n'en crée pas.
     refuseSpaceLimitedToken(req, 'Un jeton limité à certains espaces ne gère pas les automatisations');
-    needSession(req);
+    const isToken = requireAutomate(req);
     const page = openBase(req, (req.params as { id: string }).id);
     const b = req.body as z.output<typeof createBody>;
+    noWebhook(isToken, b.actions);
     await checkUrls(page, b.actions);
     const { row, secret } = saveAutomation(db, box, req.auth!, page.id, b);
     audit(db, req, 'base.automation.create', page.id, detail(page, { automationId: row.id, kind: kindOf(row), actions: b.actions.map((a) => a.type) }));
@@ -95,10 +99,11 @@ export default async function baseAutomationRoutes(app: FastifyInstance) {
   }, async (req) => {
     refuseSpaceLimitedToken(req, 'Un jeton limité à certains espaces ne gère pas les automatisations');
     const b = req.body as z.output<typeof patchBody>;
-    if (resigns(b)) needSession(req);
+    const isToken = resigns(b) && requireAutomate(req);
     const p = req.params as z.output<typeof autoParams>;
     const page = openBase(req, p.id);
     const cur = automationById(db, page.id, p.aid);
+    noWebhook(isToken, [...(b.actions ?? []), ...(cur.webhook_url ? [{ type: 'webhook' }] : [])]);
     await checkUrls(page, b.actions);
     const { row, secret } = saveAutomation(db, box, req.auth!, page.id, b, cur);
     audit(db, req, 'base.automation.update', page.id, detail(page, {

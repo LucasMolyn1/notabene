@@ -65,7 +65,8 @@ test('réglages de la base, sous-éléments en retrait et « Bloqué par » dans
   await loginUi(page, ADMIN.email, ADMIN.password);
   await page.goto(`/p/${id}`);
   await expect(page.locator('tbody tr')).toHaveCount(2);
-  await page.getByRole('button', { name: 'Réglages de la base' }).click();
+  await page.getByRole('button', { name: 'Plus d’actions' }).click();
+  await page.getByRole('menuitem', { name: 'Réglages de la base' }).click();
   await page.getByLabel('Sous-éléments').check();
   await page.getByLabel('Dépendances').check();
   await page.getByRole('button', { name: 'Enregistrer' }).click();
@@ -287,7 +288,8 @@ for (const scheme of ['light', 'dark'] as const) {
     await expect(page.locator('.bt-popover input[type="checkbox"]').first()).toBeVisible();
     await scan('sélecteur de relation');
     await page.keyboard.press('Escape');
-    await page.getByRole('button', { name: 'Réglages de la base' }).click();
+    await page.getByRole('button', { name: 'Plus d’actions' }).click();
+    await page.getByRole('menuitem', { name: 'Réglages de la base' }).click();
     await scan('réglages de la base');
     await page.getByRole('button', { name: 'Annuler' }).click();
     await openTimeline(page, p.id);

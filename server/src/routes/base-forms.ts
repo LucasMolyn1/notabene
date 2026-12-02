@@ -6,8 +6,8 @@
 //  - lien public : GET et POST /public/forms/<jeton>, sans compte en mode anonyme, avec une session en mode comptes.
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { can, guard, requireAuth } from '../auth/context.js';
-import { loadWritablePage, readableSpaceIds } from '../lib/access.js';
+import { can, guard } from '../auth/context.js';
+import { loadWritablePage, readableSpaceIds, requireAutomate } from '../lib/access.js';
 import { audit } from '../lib/audit.js';
 import {
   activeForm, checkAnswers, confirmRestriction, createOrRotateLink, FORM_MODES, formById, formsEnabled, formsOf, formText, formTitle,
@@ -64,8 +64,14 @@ export default async function baseFormRoutes(app: FastifyInstance) {
     if (page.kind !== 'base') throw new HttpError(404, 'Base introuvable');
     return page;
   };
-  const needSession = (req: FastifyRequest) => {
-    if (requireAuth(req).via !== 'session') throw new HttpError(403, 'Les formulaires se règlent depuis la session web');
+  // Session web, ou jeton « automate ». Sur une base à accès restreint, un jeton ne fait rien : même une confirmation déjà
+  // donnée en session ne lui permet ni de rouvrir un lien révoqué ni de changer le mode ou les questions.
+  // Mode anonyme (écriture sans compte, qui survit au jeton) : réglé et publié depuis la session web seulement.
+  const tokenNotAnonymous = (isToken: boolean, mode: string | undefined) => {
+    if (isToken && mode === 'anonymous') throw new HttpError(403, 'Un formulaire anonyme se règle depuis la session web');
+  };
+  const tokenNotOnRestricted = (isToken: boolean, pageId: string) => {
+    if (isToken && restrictionKey(db, pageId) !== null) throw new HttpError(403, 'Un formulaire sur une base à accès restreint se règle depuis la session web');
   };
   const spaceAllows = (spaceId: string) => !!db.prepare("SELECT 1 FROM spaces WHERE id = ? AND forms_enabled = 1 AND kind != 'personal'").get(spaceId);
   // Instance, espace, et jamais un espace personnel : 409 pour l'espace personnel (définitif), 403 sinon (réglage).
@@ -100,10 +106,12 @@ export default async function baseFormRoutes(app: FastifyInstance) {
     ...write,
     schema: { tags, summary: `Créer un formulaire (${MAX_FORMS} par base ; mode comptes par défaut)`, params: idParams, body: createBody },
   }, async (req, reply) => {
-    needSession(req);
+    const isToken = requireAutomate(req);
     const page = openBase(req, (req.params as { id: string }).id);
+    tokenNotOnRestricted(isToken, page.id);
     assertAvailable(page);
     const b = req.body as z.output<typeof createBody>;
+    tokenNotAnonymous(isToken, b.mode);
     const key = confirmRestriction(db, page.id, b.confirmRestricted, null);
     const form = saveForm(db, page.id, req.auth!.user.id, b, key, null);
     audit(db, req, 'base.form.create', page.id, { formId: form.id, mode: form.mode, questions: b.questions.length, restricted: key !== null });
@@ -115,12 +123,14 @@ export default async function baseFormRoutes(app: FastifyInstance) {
     ...write,
     schema: { tags, summary: 'Modifier un formulaire (vous en devenez l’auteur)', params: formParams, body: patchBody },
   }, async (req) => {
-    needSession(req);
+    const isToken = requireAutomate(req);
     const p = req.params as z.output<typeof formParams>;
     const page = openBase(req, p.id);
+    tokenNotOnRestricted(isToken, page.id);
     if (inPersonalSpace(db, page.id)) throw new HttpError(409, 'Pas de formulaire dans un espace personnel', { reason: 'personal' });
     const cur = formById(db, page.id, p.fid);
     const b = req.body as z.output<typeof patchBody>;
+    tokenNotAnonymous(isToken, b.mode ?? cur.mode);
     // Ouvrir à l'anonyme est une décision qui demande les réglages actifs ; le lien en cours est révoqué (saveForm).
     const opening = opensToAnonymous(b, cur);
     if (opening) assertAvailable(page);
@@ -148,11 +158,13 @@ export default async function baseFormRoutes(app: FastifyInstance) {
     ...write,
     schema: { tags, summary: 'Créer le lien public d’un formulaire ou le renouveler (montré une seule fois)', params: formParams, body: linkBody },
   }, async (req, reply) => {
-    needSession(req);
+    const isToken = requireAutomate(req);
     const p = req.params as z.output<typeof formParams>;
     const page = openBase(req, p.id);
+    tokenNotOnRestricted(isToken, page.id);
     assertAvailable(page);
     const form = formById(db, page.id, p.fid);
+    tokenNotAnonymous(isToken, form.mode);
     const key = confirmRestriction(db, page.id, (req.body as z.output<typeof linkBody>)?.confirmRestricted, form);
     const { token, rotated } = createOrRotateLink(db, form, key, req.auth!.user.id);
     audit(db, req, rotated ? 'base.form.link.rotate' : 'base.form.link.create', page.id, { formId: form.id, mode: form.mode });

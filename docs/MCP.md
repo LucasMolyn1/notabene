@@ -49,6 +49,9 @@ Claude Desktop parle MCP en stdio : un petit lanceur relaie vers `https://votre-
 | `get_page`, `get_page_info` | read | contenu en Markdown ; informations sans contenu (dont `version`) |
 | `create_page` | write | crée une page à partir de Markdown |
 | `update_page`, `append_to_page` | write | titre, icône, texte : ajouté à la fin (par défaut) ou remplacé (`replace`, avec `expectedVersion`) |
+| `get_page_json` | read | document complet (JSON TipTap) et `version` |
+| `update_page_json` | write | remplace le document ; `expectedVersion` obligatoire, nettoyage identique à l'éditeur |
+| `edit_page_text`, `insert_markdown` | write | remplacement exact d'un passage (`count`) ; Markdown inséré au début ou après un titre (`afterHeading`) |
 | `move_page` | write | sous une autre page, à la racine ou vers un autre espace (changer d'espace change qui peut lire la page) |
 | `duplicate_page`, `copy_page` | write | dupliquer dans le même espace ; copier avec les sous-pages vers un espace |
 | `trash_page`, `restore_page`, `list_trash` | write | corbeille |
@@ -76,12 +79,21 @@ Claude Desktop parle MCP en stdio : un petit lanceur relaie vers `https://votre-
 | `create_base`, `update_base_settings` | write | créer une base (colonnes, vues) ; réglages |
 | `add_property`, `update_property`, `delete_property` | write | colonnes, dont couleurs d'options, relations et cumuls |
 | `create_view`, `update_view`, `delete_view` | write | vues (tableau, kanban, chronologie, calendrier, graphique) |
-| `create_row`, `update_row`, `delete_rows` | write | lignes ; `update_row` modifie aussi le contenu de la ligne (Markdown) |
+| `create_row`, `update_row`, `delete_rows` | write | lignes ; `update_row` modifie aussi le contenu de la ligne (Markdown) ; `parentRowId` (sous-éléments) et `blockedBy` (dépendances), `query_rows` filtre par `parent` ; `update_row` ordonne avec `after` |
 | `list_row_templates` | read | modèles de ligne |
 | `create_row_template`, `update_row_template`, `delete_row_template` | write | modèles de ligne |
 | `list_automations`, `list_automation_runs` | write | automatisations et dernières exécutions |
 | `update_automation`, `delete_automation`, `run_row_button` | write | renommer ou mettre en pause, supprimer, cliquer un bouton de ligne |
 | `list_forms`, `revoke_form_link`, `delete_form` | write | formulaires |
+| `create_automation`, `create_form`, `update_form`, `create_form_link` | automate | voir « Portée automate » |
+| `get_chart` | read | graphique calculé d'une vue |
+| `edit_comment`, `delete_comment` | write | son commentaire (un administrateur peut effacer ceux des autres) |
+| `get_page_permissions`, `get_verification`, `get_read_receipt` | read | restrictions (sans adresses e-mail), vérification, accusés |
+| `set_verification`, `remove_verification`, `request_read_receipt`, `remove_read_receipt` | write | demander ou retirer ; jamais attester |
+| `watch_page`, `favorite_page` | write | suivi et favoris |
+| `create_template`, `update_template`, `delete_template` | write | modèles de page |
+| `import_notion` | write | archive Notion ; simulation par défaut |
+| `get_export_link` | read | adresse du ZIP d'une page ou d'un espace, à ouvrir connecté |
 
 Colonnes désignées par leur nom, options par leur libellé (`{ "name", "color" }` pour une couleur). Les automatisations gardent le format de l'API (identifiants donnés par `get_base`).
 
@@ -122,13 +134,19 @@ Ce qui ne se résout pas (page introuvable ou illisible, base sans droit, vue in
 
 Le type est reconnu sur le contenu ; les quotas de pièces jointes de l'instance s'appliquent.
 
+## Portée « automate »
+
+Créer, modifier ou réactiver des automatisations (`create_automation`, `update_automation`) et des formulaires (`create_form`, `update_form`, `create_form_link`) demande un jeton portant la portée `automate` (case décochée par défaut), avec `write`, et non limité à des espaces. Ce qui est créé continue d'agir après l'expiration ou la révocation du jeton : relisez la liste (`list_automations`, `list_forms`) avant de le retirer.
+
 ## Réservé à la session web
 
 Par choix de sécurité, ces actions ne se font pas par jeton (ni donc par MCP) :
 
-- **automatisations** : créer, changer le déclencheur ou les actions, réactiver, voir ou renouveler le secret d'un webhook. Une automatisation tourne seule avec les droits de son auteur, même après l'expiration du jeton qui l'aurait créée ;
-- **formulaires** : créer, modifier, créer le lien public ;
-- **partage public** d'une page ou d'un espace.
+- **webhooks d'automatisation** : créer, modifier ou réactiver une automatisation à webhook, voir ou renouveler son secret ;
+- **formulaires anonymes** (création, bascule, modification, lien) et **formulaires sur une base à accès restreint** ;
+- **permissions d'une page** (lecture seule par MCP), **marquer une page vérifiée** et **« J'ai lu »** : non exposés par le MCP, car ils engagent la sécurité ou la personne ;
+- **partage public** d’une page ou d’un espace ;
+- **suppression définitive** d’une page ou d’un espace, corbeille vidée.
 
 Ne sont pas exposés non plus : administration (comptes, groupes, rôles), jetons d'API, authentification (SSO, TOTP), SCIM, webhooks d'instance, réglages de l'instance, journal d'audit.
 

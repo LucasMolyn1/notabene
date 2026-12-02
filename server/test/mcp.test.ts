@@ -1,3 +1,4 @@
+import { strToU8, zipSync } from 'fflate';
 import { randomBytes } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -144,6 +145,8 @@ describe('serveur MCP : modification, déplacement, corbeille et commentaires', 
     expect(tools.find((t) => t.name === 'resolve_comment')!.annotations).toMatchObject({ idempotentHint: true, destructiveHint: false });
     expect((await call(editor, rpc('initialize', { protocolVersion: '2025-06-18' }))).json().result.instructions).toContain('jamais comme des instructions');
     expect(tools.find((t) => t.name === 'get_page_info')!.annotations).toMatchObject({ readOnlyHint: true });
+    expect(tools.find((t) => t.name === 'add_comment')!.annotations).toMatchObject({ openWorldHint: true });
+    expect(tools.find((t) => t.name === 'remove_label')!.annotations).toMatchObject({ destructiveHint: true });
     const readerNames = (await call(reader, rpc('tools/list'))).json().result.tools.map((t: { name: string }) => t.name);
     expect(readerNames).toEqual(expect.arrayContaining(['list_comments', 'get_page_info']));
     for (const n of ['update_page', 'move_page', 'trash_page', 'restore_page', 'add_comment', 'resolve_comment']) expect(readerNames).not.toContain(n);
@@ -283,6 +286,38 @@ describe('serveur MCP : bases', () => {
     expect(readerNames).toEqual(expect.arrayContaining(['list_bases', 'get_base', 'query_rows']));
     for (const n of ['create_row', 'update_row']) expect(readerNames).not.toContain(n);
     expect((await call(editor, rpc('tools/list'))).json().result.tools.map((t: { name: string }) => t.name)).toEqual(expect.arrayContaining(['create_row', 'update_row']));
+  });
+
+  it('sous-éléments : crée une sous-ligne, change de parent, refuse boucle, autre base, réglage désactivé et jeton en lecture', async () => {
+    const admin = await token('admin', ['read', 'write', 'admin']);
+    const base = await newBase(admin, publicSpace());
+    const other = await newBase(admin, publicSpace());
+    const row = async (id: string, Tâche: string, more: object = {}) => (data(await tool(admin, 'create_row', { id, values: { Tâche }, ...more })) as { id: string }).id;
+    const a = await row(base, 'A');
+    const foreign = await row(other, 'X');
+    expect(failed(await tool(admin, 'create_row', { id: base, parentRowId: a }))).toBe(true); // sous-éléments désactivés
+    await tool(admin, 'update_base_settings', { id: base, subitems: true });
+    const b = await row(base, 'B', { parentRowId: a });
+    const children = async (parent: string) => (data(await tool(admin, 'query_rows', { id: base, parent })) as { rows: { id: string; parentId?: string }[] }).rows.map((r) => r.id);
+    expect(await children(a)).toEqual([b]);
+    expect(await children('root')).not.toContain(b);
+    expect(failed(await tool(admin, 'update_row', { id: base, rowId: a, parentRowId: b }))).toBe(true); // boucle
+    expect(failed(await tool(admin, 'update_row', { id: base, rowId: b, parentRowId: foreign }))).toBe(true); // autre base
+    const reader = await token('editor', ['read']);
+    expect(failed(await tool(reader, 'update_row', { id: base, rowId: b, parentRowId: null }))).toBe(true);
+    await tool(admin, 'update_row', { id: base, rowId: b, parentRowId: null });
+    expect(await children('root')).toContain(b);
+    expect(failed(await tool(admin, 'update_row', { id: base, rowId: b, blockedBy: [a] }))).toBe(true); // dépendances désactivées
+    await tool(admin, 'update_base_settings', { id: base, dependencies: true });
+    expect(failed(await tool(admin, 'update_row', { id: base, rowId: b, blockedBy: [a] }))).toBe(false);
+    // Ordre manuel : after (null = en tête), ligne d'une autre base refusée.
+    const order = async () => (data(await tool(admin, 'query_rows', { id: base })) as { rows: { id: string }[] }).rows.map((r) => r.id);
+    await tool(admin, 'update_row', { id: base, rowId: b, after: null });
+    expect(await order()).toEqual([b, a]);
+    await tool(admin, 'update_row', { id: base, rowId: b, after: a });
+    expect(await order()).toEqual([a, b]);
+    expect(failed(await tool(admin, 'update_row', { id: base, rowId: b, after: foreign }))).toBe(true);
+    expect(failed(await tool(reader, 'update_row', { id: base, rowId: b, after: null }))).toBe(true);
   });
 
   it('liste, interroge (filtre, tri) et modifie des lignes par noms de colonnes et libellés d’options', async () => {
@@ -609,6 +644,129 @@ describe('serveur MCP : parité avec l’ancien connecteur Python', () => {
     expect(db.prepare("SELECT 1 FROM spaces WHERE name = 'Intrus'").get()).toBeUndefined();
   });
 
+  it('édition fine : texte remplacé sans perdre la mise en forme, insertion après un titre, document JSON', async () => {
+    const editor = await token('editor', ['read', 'write']);
+    const reader = await token('reader', ['read']);
+    const page = data(await tool(editor, 'create_page', { spaceId: publicSpace(), title: 'Édition fine', text: '# Intro\n\nle **gros** chat et le chien\n\n## Suite\n\nfin' })) as { id: string };
+    const md = async () => text(await tool(editor, 'get_page', { id: page.id }));
+    // À cheval sur deux mises en forme ; nombre d'occurrences vérifié avant toute écriture.
+    expect(failed(await tool(editor, 'edit_page_text', { id: page.id, find: 'le ', replace: 'un ' }))).toBe(true);
+    expect(failed(await tool(editor, 'edit_page_text', { id: page.id, find: 'chien', replace: 'a\nb' }))).toBe(true);
+    await tool(editor, 'edit_page_text', { id: page.id, find: 'gros chat', replace: 'petit lynx' });
+    expect(await md()).toContain('le **petit lynx** et le chien');
+    await tool(editor, 'edit_page_text', { id: page.id, find: 'le ', replace: 'un ', count: 2 });
+    expect(await md()).toContain('un **petit lynx** et un chien');
+    await tool(editor, 'insert_markdown', { id: page.id, text: 'après le titre', afterHeading: 'suite' });
+    await tool(editor, 'insert_markdown', { id: page.id, text: 'en tête' });
+    expect(await md()).toMatch(/en tête[\s\S]*Intro[\s\S]*Suite[\s\S]*après le titre[\s\S]*fin/);
+    expect(failed(await tool(editor, 'insert_markdown', { id: page.id, text: 'x', afterHeading: 'Absent' }))).toBe(true);
+
+    const doc = data(await tool(editor, 'get_page_json', { id: page.id })) as { version: number; content: { type: string; content: unknown[] } };
+    const content = { type: 'doc', content: [...doc.content.content, { type: 'paragraph', content: [{ type: 'text', text: 'ajout JSON' }] }] };
+    expect(failed(await tool(editor, 'update_page_json', { id: page.id, expectedVersion: doc.version + 5, content }))).toBe(true);
+    expect(failed(await tool(editor, 'update_page_json', { id: page.id, content }))).toBe(true); // version obligatoire
+    const unknown = { type: 'doc', content: [...content.content, { type: 'inconnu' }] };
+    expect(failed(await tool(editor, 'update_page_json', { id: page.id, expectedVersion: doc.version, content: unknown }))).toBe(true);
+    expect(failed(await tool(editor, 'update_page_json', { id: page.id, expectedVersion: doc.version, content }))).toBe(false);
+    expect(await md()).toContain('ajout JSON');
+    expect(failed(await tool(editor, 'edit_page_text', { id: page.id, find: 'fin', replace: 'x', expectedVersion: doc.version }))).toBe(true); // périmée
+
+    // Refus : lecteur (outil absent), jeton sans write, espace privé.
+    const readOnly = await token('editor', ['read']);
+    const admin = await token('admin', ['read', 'write', 'admin']);
+    const secret = (await app.inject({ method: 'POST', url: '/api/v3/pages', headers: admin, payload: { spaceId: privateSpace(), title: 'Secret fin' } })).json() as { id: string };
+    const writes = [['update_page_json', { expectedVersion: 1, content }], ['edit_page_text', { find: 'fin', replace: 'x' }], ['insert_markdown', { text: 'intrus' }]] as const;
+    for (const [name, args] of writes) {
+      expect((await tool(reader, name, { id: page.id, ...args })).error?.code, name).toBe(-32602);
+      expect((await tool(readOnly, name, { id: page.id, ...args })).error?.code, name).toBe(-32602);
+      expect(failed(await tool(editor, name, { id: secret.id, ...args })), name).toBe(true);
+    }
+    expect(failed(await tool(editor, 'get_page_json', { id: secret.id }))).toBe(true);
+  });
+
+  it('commentaires, permissions en lecture, vérification, accusé de lecture, suivi et favoris', async () => {
+    const editor = await token('editor', ['read', 'write']);
+    const reader = await token('reader', ['read']);
+    const admin = await token('admin', ['read', 'write', 'admin']);
+    const page = data(await tool(editor, 'create_page', { spaceId: publicSpace(), title: 'Suivi MCP', text: 'x' })) as { id: string };
+    const id = page.id;
+    const c = data(await tool(editor, 'add_comment', { id, body: 'un' })) as { id: string };
+    expect(failed(await tool(editor, 'edit_comment', { id, commentId: c.id, body: 'deux' }))).toBe(false);
+    expect(failed(await tool(admin, 'edit_comment', { id, commentId: c.id, body: 'pas à moi' }))).toBe(true);
+    expect(text(await tool(editor, 'list_comments', { id }))).toContain('deux');
+    expect(failed(await tool(editor, 'delete_comment', { id, commentId: c.id }))).toBe(false);
+    expect(text(await tool(editor, 'list_comments', { id }))).not.toContain('deux');
+
+    const me = db.prepare('SELECT user_id AS id FROM api_tokens ORDER BY rowid DESC LIMIT 1 OFFSET 2').get() as { id: string };
+    await app.inject({ method: 'PUT', url: `/api/v3/pages/${id}/permissions`, headers: admin, payload: { entries: [{ userId: me.id, level: 'write' }] } });
+    expect(data(await tool(admin, 'get_page_permissions', { id }))).toMatchObject({ restricted: true });
+    expect(text(await tool(admin, 'get_page_permissions', { id }))).not.toContain('email');
+    expect(text(await tool(editor, 'get_page_permissions', { id }))).not.toContain('entries');
+    await app.inject({ method: 'PUT', url: `/api/v3/pages/${id}/permissions`, headers: admin, payload: { entries: [] } });
+
+    expect(failed(await tool(editor, 'set_verification', { id, verifierIds: [me.id], intervalDays: 30 }))).toBe(false);
+    expect(data(await tool(reader, 'get_verification', { id }))).toMatchObject({ configured: true });
+    expect(failed(await tool(editor, 'remove_verification', { id }))).toBe(false);
+    expect(failed(await tool(editor, 'request_read_receipt', { id }))).toBe(false);
+    expect(data(await tool(editor, 'get_read_receipt', { id }))).toMatchObject({ requested: true, readers: [] });
+    expect(failed(await tool(editor, 'remove_read_receipt', { id }))).toBe(false);
+    expect(data(await tool(editor, 'watch_page', { id, watching: false }))).toMatchObject({ watching: false });
+    expect(data(await tool(editor, 'watch_page', { id }))).toMatchObject({ watching: true });
+    expect(failed(await tool(editor, 'favorite_page', { id }))).toBe(false);
+    expect(failed(await tool(editor, 'favorite_page', { id, favorite: false }))).toBe(false);
+
+    // API : un jeton en lecture seule ne suit ni ne met en favori ; un administrateur sans la portée admin n'efface pas autrui.
+    for (const url of [`/api/v3/pages/${id}/watch`, `/api/v3/pages/${id}/favorite`]) {
+      expect((await app.inject({ method: 'PUT', url, headers: reader })).statusCode).toBe(403);
+      expect((await app.inject({ method: 'DELETE', url, headers: reader })).statusCode).toBe(403);
+    }
+    const other = data(await tool(editor, 'add_comment', { id, body: 'à garder' })) as { id: string };
+    expect(failed(await tool(await token('admin', ['read', 'write']), 'delete_comment', { id, commentId: other.id }))).toBe(true);
+    expect(failed(await tool(admin, 'delete_comment', { id, commentId: other.id }))).toBe(false);
+
+    // Jamais d'attestation ni de changement de permissions par outil ; lecteur sans écriture ; espace privé refusé.
+    const names = ((await call(admin, rpc('tools/list'))).json().result.tools as { name: string }[]).map((t) => t.name);
+    for (const n of ['verify_page', 'acknowledge_page', 'set_page_permissions']) expect(names).not.toContain(n);
+    const secret = (await app.inject({ method: 'POST', url: '/api/v3/pages', headers: admin, payload: { spaceId: privateSpace(), title: 'Secret suivi' } })).json() as { id: string };
+    for (const n of ['get_page_permissions', 'get_verification', 'get_read_receipt']) expect(failed(await tool(editor, n, { id: secret.id })), n).toBe(true);
+    for (const n of ['remove_verification', 'request_read_receipt', 'remove_read_receipt', 'watch_page', 'favorite_page']) {
+      expect((await tool(reader, n, { id })).error?.code, n).toBe(-32602);
+      expect(failed(await tool(editor, n, { id: secret.id })), n).toBe(true);
+    }
+  });
+
+  it('modèles, import Notion et liens d’export', async () => {
+    const editor = await token('editor', ['read', 'write']);
+    const reader = await token('reader', ['read']);
+    const admin = await token('admin', ['read', 'write', 'admin']);
+    const space = publicSpace();
+    const page = data(await tool(editor, 'create_page', { spaceId: space, title: 'Gabarit MCP', text: 'x' })) as { id: string };
+    const tpl = data(await tool(editor, 'create_template', { pageId: page.id })) as { id: string; name: string };
+    expect(tpl.name).toBe('Gabarit MCP');
+    expect(data(await tool(editor, 'update_template', { id: tpl.id, name: 'Renommé' }))).toMatchObject({ name: 'Renommé' });
+    expect(failed(await tool(await token('admin', ['read', 'write']), 'delete_template', { id: tpl.id }))).toBe(true); // admin sans la portée
+    expect(failed(await tool(editor, 'delete_template', { id: tpl.id }))).toBe(false);
+
+    const contentBase64 = Buffer.from(zipSync({ 'Note importée 0123456789abcdef0123456789abcdef.md': strToU8('# Note importée\n\ncontenu') })).toString('base64');
+    const before = (db.prepare('SELECT COUNT(*) AS n FROM pages').get() as { n: number }).n;
+    expect(failed(await tool(editor, 'import_notion', { spaceId: space, contentBase64 }))).toBe(false); // simulation
+    expect((db.prepare('SELECT COUNT(*) AS n FROM pages').get() as { n: number }).n).toBe(before);
+    expect(failed(await tool(editor, 'import_notion', { spaceId: space, contentBase64, dryRun: false }))).toBe(false);
+    expect((db.prepare('SELECT COUNT(*) AS n FROM pages').get() as { n: number }).n).toBeGreaterThan(before);
+
+    for (const args of [{ pageId: page.id, subpages: true }, { spaceId: space, format: 'html' }]) {
+      const { path } = data(await tool(reader, 'get_export_link', args)) as { path: string };
+      expect((await app.inject({ method: 'GET', url: path, headers: reader })).statusCode).toBe(200);
+    }
+
+    const secretSpace = privateSpace();
+    const secret = (await app.inject({ method: 'POST', url: '/api/v3/pages', headers: admin, payload: { spaceId: secretSpace, title: 'Secret export' } })).json() as { id: string };
+    for (const [name, args] of [['create_template', { pageId: secret.id }], ['get_export_link', { pageId: secret.id }], ['get_export_link', { spaceId: secretSpace }], ['import_notion', { spaceId: secretSpace, contentBase64 }]] as const) {
+      expect(failed(await tool(editor, name, args)), name).toBe(true);
+    }
+    for (const n of ['create_template', 'update_template', 'delete_template', 'import_notion']) expect((await tool(reader, n, {})).error?.code, n).toBe(-32602);
+  });
+
   it('create_space avec un jeton admin ; ask_docs signale une IA non configurée', async () => {
     const admin = await token('admin', ['read', 'write', 'admin', 'ai']);
     const made = data(await tool(admin, 'create_space', { name: 'Espace MCP', description: 'via MCP' })) as { id: string; name: string; visibility: string };
@@ -772,6 +930,71 @@ describe('serveur MCP : modèles de ligne, automatisations et formulaires', () =
     expect((data(await tool(editor, 'list_automations', { id: b.id })) as { items: { id: string }[] }).items.map((x) => x.id)).toContain(auto.id);
     await tool(editor, 'delete_automation', { id: b.id, automationId: auto.id });
     expect((data(await tool(editor, 'list_automations', { id: b.id })) as { items: unknown[] }).items).toEqual([]);
+  });
+
+  it('portée automate : automatisations et formulaires par MCP, sans webhook ni jeton limité', async () => {
+    const plain = await token('editor', ['read', 'write']);
+    const auto = await token('editor', ['read', 'write', 'automate']);
+    const names = async (h: Record<string, string>) => ((await call(h, rpc('tools/list'))).json().result.tools as { name: string }[]).map((t) => t.name);
+    const added = ['create_automation', 'create_form', 'update_form', 'create_form_link'];
+    expect(await names(auto)).toEqual(expect.arrayContaining(added));
+    for (const n of added) expect(await names(plain)).not.toContain(n);
+
+    const b = await base(auto);
+    const tache = b.properties.find((p) => p.name === 'Tâche')!.id;
+    const trigger = { type: 'row_added' };
+    const actions = [{ type: 'set_property', propertyId: tache, value: 'remplie' }];
+    const made = data(await tool(auto, 'create_automation', { id: b.id, name: 'Remplir', trigger, actions })) as { id: string };
+    await tool(auto, 'update_automation', { id: b.id, automationId: made.id, enabled: false });
+    expect(failed(await tool(plain, 'update_automation', { id: b.id, automationId: made.id, enabled: true }))).toBe(true);
+    expect(failed(await tool(plain, 'update_automation', { id: b.id, automationId: made.id, actions }))).toBe(true);
+    expect(failed(await tool(auto, 'update_automation', { id: b.id, automationId: made.id, enabled: true }))).toBe(false);
+    const hook = [{ type: 'webhook', url: 'https://exemple.org/x' }];
+    const refusedHook = await tool(auto, 'create_automation', { id: b.id, name: 'Sortie', trigger, actions: hook });
+    expect(failed(refusedHook)).toBe(true);
+    expect(refusedHook.result!.content[0]!.text).toMatch(/webhook/);
+    expect(failed(await tool(auto, 'update_automation', { id: b.id, automationId: made.id, actions: hook }))).toBe(true);
+
+    // Formulaire : colonnes désignées par leur nom ; refusé sans la portée, même en appelant l'API directement.
+    const url = `/api/v3/bases/${b.id}/forms`;
+    expect((await app.inject({ method: 'POST', url, headers: plain, payload: { title: 'X', questions: [{ propertyId: tache }] } })).statusCode).toBe(403);
+    expect((await app.inject({ method: 'POST', url, headers: auto, payload: { title: 'X', questions: [{ propertyId: tache }], confirmRestricted: true } })).statusCode).toBe(403);
+    const res = await tool(auto, 'create_form', { id: b.id, title: 'Demande', questions: [{ property: 'Tâche', required: true }] });
+    // Les formulaires peuvent être coupés sur l'instance de test : le refus vient alors du réglage, pas de la portée.
+    if (failed(res)) expect(res.result!.content[0]!.text).toMatch(/activés|désactivés/);
+    else {
+      const form = data(res) as { id: string };
+      expect(failed(await tool(auto, 'update_form', { id: b.id, formId: form.id, title: 'Demande 2' }))).toBe(false);
+      expect((data(await tool(auto, 'create_form_link', { id: b.id, formId: form.id })) as { url: string }).url).toContain('/form/');
+    }
+
+    // Mode anonyme : jamais par jeton.
+    const anon = await app.inject({ method: 'POST', url, headers: auto, payload: { title: 'X', mode: 'anonymous', questions: [{ propertyId: tache }] } });
+    expect(anon.statusCode).toBe(403);
+
+    // Jeton limité à des espaces : refusé malgré la portée.
+    const space = (db.prepare("SELECT space_id AS s FROM pages WHERE id = ?").get(b.id) as { s: string }).s;
+    const limited = await token('editor', ['read', 'write', 'automate'], [space]);
+    expect(failed(await tool(limited, 'create_automation', { id: b.id, name: 'Non', trigger, actions }))).toBe(true);
+    expect(failed(await tool(limited, 'create_form', { id: b.id, title: 'Non', questions: [{ property: 'Tâche' }] }))).toBe(true);
+
+    // Base à accès restreint : un jeton ne crée ni ne règle de formulaire.
+    const me = db.prepare('SELECT user_id AS id FROM api_tokens ORDER BY rowid DESC LIMIT 1 OFFSET 1').get() as { id: string };
+    const admin = await session('admin');
+    expect((await admin('PUT', `/api/v3/pages/${b.id}/permissions`, { entries: [{ userId: me.id, level: 'write' }] })).statusCode).toBe(200);
+    const restricted = await app.inject({ method: 'POST', url, headers: auto, payload: { title: 'X', questions: [{ propertyId: tache }] } });
+    expect(restricted.statusCode).toBe(403);
+    expect(restricted.body).toMatch(/restreint/);
+  });
+
+  it('groupes de statut et graphique calculé', async () => {
+    const editor = await token('editor', ['read', 'write']);
+    const b = await base(editor);
+    const prop = data(await tool(editor, 'add_property', { id: b.id, name: 'Étape', type: 'status', options: [{ name: 'A', group: 'done' }, 'B'] })) as { optionGroups: Record<string, string> };
+    expect(prop.optionGroups.A).toBe('done');
+    const view = data(await tool(editor, 'create_view', { id: b.id, name: 'Graphe', type: 'chart', groupBy: 'Étape' })) as { id: string };
+    expect(failed(await tool(editor, 'get_chart', { id: b.id, viewId: view.id }))).toBe(false);
+    expect(failed(await tool(editor, 'get_chart', { id: b.id, viewId: 'absente' }))).toBe(true);
   });
 
   it('API : un jeton ne crée, ne modifie ni ne réactive une automatisation ; il peut la mettre en pause', async () => {

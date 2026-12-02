@@ -5,7 +5,7 @@ import { can, guard, requireAuth } from '../auth/context.js';
 import { mentionIds } from '../lib/content.js';
 import { copyTree } from '../lib/page-copy.js';
 import { readersAmong } from '../lib/mentions.js';
-import { assertWritableParent, clonerFor, loadReadablePage, loadWritablePage, readableSpaceIds, requireSpaceRole, tokenPageClause } from '../lib/access.js';
+import { assertWritableParent, clonerFor, loadReadablePage, loadWritablePage, readableSpaceIds, requireSpaceRole, refuseReadOnlyToken, tokenPageClause } from '../lib/access.js';
 import type { AttachmentCloner } from '../lib/attachments.js';
 import { assertMoveKeepsRestriction, canReadPage, filterReadable, governingPage } from '../lib/page-acl.js';
 import { audit } from '../lib/audit.js';
@@ -198,6 +198,7 @@ export default async function pageRoutes(app: FastifyInstance) {
 
   app.put('/pages/:id/favorite', { schema: { tags, summary: 'Ajouter aux favoris', params: idParams } }, async (req, reply) => {
     const auth = requireAuth(req);
+    refuseReadOnlyToken(req);
     const { id } = req.params as { id: string };
     loadReadablePage(db, req, id);
     db.prepare('INSERT OR IGNORE INTO favorites (user_id, page_id) VALUES (?, ?)').run(auth.user.id, id);
@@ -206,6 +207,7 @@ export default async function pageRoutes(app: FastifyInstance) {
 
   app.delete('/pages/:id/favorite', { schema: { tags, summary: 'Retirer des favoris', params: idParams } }, async (req, reply) => {
     const auth = requireAuth(req);
+    refuseReadOnlyToken(req);
     // Jeton limité : il ne touche pas aux favoris d'un autre espace (sans erreur : rien ne dit si la page existe).
     const scope = tokenPageClause(req, 'page_id');
     db.prepare(`DELETE FROM favorites WHERE user_id = ? AND page_id = ? AND ${scope.sql}`).run(auth.user.id, (req.params as { id: string }).id, ...scope.params);

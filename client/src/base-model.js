@@ -19,6 +19,19 @@ export const NO_TEMPLATE_TYPES = new Set([...READ_ONLY_TYPES, 'relation']);
 /** Colonnes de dates lues par la chronologie et le calendrier (une plage porte à la fois le début et la fin). */
 export const isDateCol = (p) => !!p && (p.type === 'date' || p.type === 'date_range');
 
+/** Couleurs d'une option (Sélection, Sélection multiple, Statut), avec leur nom affiché. */
+export const OPTION_COLORS = { gray: 'Gris', red: 'Rouge', orange: 'Orange', yellow: 'Jaune', green: 'Vert', blue: 'Bleu', purple: 'Violet', pink: 'Rose' };
+
+// ---- Groupes d'une colonne Statut : le groupe `done` dit « terminé » ----
+export const STATUS_GROUPS = { todo: 'À faire', doing: 'En cours', done: 'Terminé' };
+/** Groupe d'une option : celui enregistré ; sinon (bases antérieures) déduit de sa place, comme le serveur (statusGroup). */
+export const optionGroup = (options, i) => {
+  const g = options[i]?.group;
+  return Object.hasOwn(STATUS_GROUPS, g) ? g : i === options.length - 1 ? 'done' : i === 0 ? 'todo' : 'doing';
+};
+/** Options d'un Statut rangées dans le groupe « terminé ». */
+export const doneOptionIds = (p) => (p?.type === 'status' ? p.options.filter((_, i, all) => optionGroup(all, i) === 'done').map((o) => o.id) : []);
+
 // ---- Filtres : conditions proposées selon le type de colonne (vues et automatisations) ----
 export const OPERATORS = {
   text: [['contains', 'contient'], ['eq', 'est'], ['neq', 'n’est pas'], ['empty', 'est vide'], ['notempty', 'n’est pas vide']],

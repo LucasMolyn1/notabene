@@ -2,8 +2,8 @@
 // Les droits restent ceux de l'appelant : une permission fine ne fait que restreindre l'accès.
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { guard, requireAuth } from '../auth/context.js';
-import { loadReadablePage, loadWritablePage, tokenPageClause } from '../lib/access.js';
+import { can, guard, requireAuth } from '../auth/context.js';
+import { loadReadablePage, loadWritablePage, refuseReadOnlyToken, tokenPageClause } from '../lib/access.js';
 import { audit } from '../lib/audit.js';
 import { decodeCursor, encodeCursor, pageQuery } from '../lib/cursor.js';
 import { fillReadable } from '../lib/fill.js';
@@ -139,7 +139,7 @@ export default async function v3Routes(app: FastifyInstance) {
     const page = loadReadablePage(db, req, id);
     const row = byPage(page.id, cid);
     if (!row || row.deleted_at) throw new HttpError(404, 'Commentaire introuvable');
-    if (row.author_id !== auth.user.id && auth.user.role !== 'admin') throw new HttpError(403, 'Seul l’auteur ou un administrateur peut supprimer ce commentaire');
+    if (row.author_id !== auth.user.id && !can(auth, 'admin')) throw new HttpError(403, 'Seul l’auteur ou un administrateur peut supprimer ce commentaire');
     // Suppression logique : le texte est effacé, le fil (réponses) reste cohérent.
     db.prepare("UPDATE page_comments SET deleted_at = ?, body = '', anchor_text = NULL, updated_at = ? WHERE id = ?").run(Date.now(), Date.now(), cid);
     db.prepare('DELETE FROM comment_mentions WHERE comment_id = ?').run(cid);
@@ -168,6 +168,7 @@ export default async function v3Routes(app: FastifyInstance) {
 
   // ---- Permissions par page --------------------------------------------------------------
   app.get('/pages/:id/permissions', {
+    preHandler: guard('read'),
     schema: { tags: ['permissions'], summary: 'Permissions d’une page (détail réservé aux administrateurs)', params: idParams },
   }, async (req) => {
     const page = loadReadablePage(db, req, (req.params as { id: string }).id);
@@ -302,17 +303,19 @@ export default async function v3Routes(app: FastifyInstance) {
 
   // ---- Suivi de page ---------------------------------------------------------------------
   const isWatching = (userId: string, pageId: string) => !!db.prepare('SELECT 1 FROM page_watch WHERE user_id = ? AND page_id = ?').get(userId, pageId);
-  app.get('/pages/:id/watch', { schema: { tags: ['notifications'], summary: 'Suis-je cette page ?', params: idParams } }, async (req) => {
+  app.get('/pages/:id/watch', { preHandler: guard('read'), schema: { tags: ['notifications'], summary: 'Suis-je cette page ?', params: idParams } }, async (req) => {
     const auth = requireAuth(req);
     return { watching: isWatching(auth.user.id, loadReadablePage(db, req, (req.params as { id: string }).id).id) };
   });
   app.put('/pages/:id/watch', { schema: { tags: ['notifications'], summary: 'Suivre une page', params: idParams } }, async (req) => {
     const auth = requireAuth(req);
+    refuseReadOnlyToken(req);
     watch(db, auth.user.id, loadReadablePage(db, req, (req.params as { id: string }).id).id);
     return { watching: true };
   });
   app.delete('/pages/:id/watch', { schema: { tags: ['notifications'], summary: 'Ne plus suivre une page', params: idParams } }, async (req) => {
     const auth = requireAuth(req);
+    refuseReadOnlyToken(req);
     const scope = tokenPageClause(req, 'page_id');
     db.prepare(`DELETE FROM page_watch WHERE user_id = ? AND page_id = ? AND ${scope.sql}`).run(auth.user.id, (req.params as { id: string }).id, ...scope.params);
     return { watching: false };

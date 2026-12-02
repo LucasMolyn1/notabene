@@ -19,7 +19,7 @@ export const REPO_URL = 'https://github.com/LucasMolyn1/notabene';
 
 export async function renderProfile(el) {
   const u = session.user;
-  const perms = [['read', 'Lire les pages'], ['write', 'Créer et modifier des pages'], ['ai', 'Utiliser la recherche IA'], ['admin', 'Administrer l’instance']];
+  const perms = [['read', 'Lire les pages'], ['write', 'Créer et modifier des pages'], ['ai', 'Utiliser la recherche IA'], ['admin', 'Administrer l’instance'], ['automate', 'Créer des automatisations et des formulaires']];
   const sessionsBox = h('div', null, loadingEl());
   const photo = avatarEl(u, { cls: 'xl static' });
   const repaint = () => renderProfile(el);
@@ -90,9 +90,10 @@ const SCOPE_LABELS = {
   write: ['Écriture', 'Créer, modifier, déplacer et mettre à la corbeille des pages'],
   ai: ['IA', 'Poser des questions à la recherche IA'],
   admin: ['Administration', 'Gérer les espaces, les réglages et lire le journal d’audit'],
+  automate: ['Automatiser', 'Créer et modifier automatisations et formulaires, qui continuent d’agir après l’expiration du jeton'],
 };
 
-const ROLE_SCOPES = { reader: ['read', 'ai'], editor: ['read', 'write', 'ai'], admin: ['read', 'write', 'ai', 'admin'] };
+const ROLE_SCOPES = { reader: ['read', 'ai'], editor: ['read', 'write', 'ai', 'automate'], admin: ['read', 'write', 'ai', 'admin', 'automate'] };
 
 /** Espaces autorisés d'un jeton : null ou absent (ancien serveur) = tous ; liste vide = plus aucun (espaces supprimés ou retirés). */
 const tokenSpaces = (t) => {
@@ -112,7 +113,7 @@ export async function renderTokens(el, created = null) {
   if (!tokens) return;
   const allowed = ROLE_SCOPES[session.user.role] || ['read'];
   const name = h('input', { id: 'token-name', class: 'input', placeholder: 'Ex. CI GitHub, script de sauvegarde…', maxlength: '80' });
-  const adminNote = h('small', { id: 'token-admin-note', class: 'hint', hidden: true }, 'Une clé limitée à des espaces ne peut pas administrer l’instance.');
+  const adminNote = h('small', { id: 'token-admin-note', class: 'hint', hidden: true }, 'Une clé limitée à des espaces ne peut ni administrer l’instance ni automatiser.');
   const checks = allowed.map((s) => {
     const box = h('input', { type: 'checkbox', value: s, 'aria-describedby': s === 'admin' ? 'token-admin-note' : null });
     box.checked = s === 'read';
@@ -134,16 +135,20 @@ export async function renderTokens(el, created = null) {
     return { box, el: h('label', { class: 'check' }, box, h('span', null, sp.name)) };
   });
   const spaceList = h('div', { class: 'checks token-spaces', role: 'group', 'aria-label': 'Espaces autorisés' }, spaceBoxes.map((b) => b.el));
-  const adminBox = checks.map((c) => c.querySelector('input')).find((i) => i.value === 'admin');
+  const boxes = checks.map((c) => c.querySelector('input'));
+  // « admin » et « automate » sont refusées à une clé limitée à des espaces.
+  const adminBox = boxes.find((i) => i.value === 'admin');
+  const autoBox = boxes.find((i) => i.value === 'automate');
   const syncSpaces = () => {
     const only = onlyRadio.input.checked;
     for (const b of spaceBoxes) b.box.disabled = !only;
     spaceList.classList.toggle('off', !only);
-    if (adminBox) {
-      if (only) adminBox.checked = false;
-      adminBox.disabled = only;
+    for (const box of [adminBox, autoBox]) {
+      if (!box) continue;
+      if (only) box.checked = false;
+      box.disabled = only;
     }
-    adminNote.hidden = !only || !adminBox;
+    adminNote.hidden = !only || !(adminBox || autoBox);
   };
   for (const r of [allRadio, onlyRadio]) r.input.addEventListener('change', syncSpaces);
 

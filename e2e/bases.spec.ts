@@ -97,7 +97,12 @@ test('créer une base, ses colonnes et ses lignes, filtrer, trier, exporter', as
   await expect(page.locator('tbody tr')).toHaveCount(1);
 
   // Export CSV.
-  const csv = await page.request.get(await page.getByRole('link', { name: /CSV/ }).getAttribute('href') as string);
+  // Export CSV : dans le menu « Plus » ; le fichier se lit à la même adresse que l'entrée du menu.
+  await page.getByRole('button', { name: 'Plus d’actions' }).click();
+  await expect(page.getByRole('menuitem', { name: 'Exporter en CSV' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  const baseId = new URL(page.url()).pathname.split('/').pop()!.slice(-12);
+  const csv = await page.request.get(`/api/v3/bases/${baseId}/export`);
   expect(csv.status()).toBe(200);
   expect(await csv.text()).toContain('Tournevis');
 
@@ -263,9 +268,9 @@ test('un bloc affiche une base dans une page, avec les droits du lecteur', async
 
   await loginUi(page, ADMIN.email, ADMIN.password);
   await page.goto(`/p/${host.id}`);
-  await expect(page.getByRole('table', { name: /Aperçu de la base/ })).toBeVisible();
+  await expect(page.getByRole('table', { name: /Lignes de la base Base du bloc e2e/ })).toBeVisible();
   await expect(page.getByText('Ligne du bloc')).toBeVisible();
-  await expect(page.getByRole('link', { name: 'Ouvrir la base' })).toBeVisible();
+  await expect(page.getByRole('link', { name: /Base du bloc e2e \(ouvrir en pleine page\)/ })).toBeVisible();
 
   const ctx = await sessionContext(browser, 'bloc.other@e2e.test', PASSWORD);
   const other = await ctx.newPage();

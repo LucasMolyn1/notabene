@@ -6,6 +6,23 @@ La version de référence est le champ `version` de `package.json` ; le premier 
 
 ## Non publié
 
+### Ajouté
+- **MCP, modèles, import et export** : créer, renommer et supprimer un modèle de page ; importer un export Notion (simulation par défaut) ; obtenir le lien de téléchargement ZIP d'une page ou d'un espace.
+- **MCP, suivi des pages** : modifier et effacer un commentaire ; lire les restrictions d'une page ; demander ou retirer vérification et accusé de lecture ; suivre une page et la mettre en favori. Modifier les permissions, marquer « vérifiée » et « J'ai lu » ne sont pas exposés. Par l'API, un jeton en lecture seule ne modifie plus suivi ni favoris, et effacer le commentaire d'autrui exige la portée `admin`.
+- **Portée de jeton « automate »** (décochée par défaut) : permet à un jeton, donc au MCP, de créer, modifier et réactiver des automatisations et des formulaires et de créer leur lien. Nouveaux outils `create_automation`, `create_form`, `update_form`, `create_form_link`, et `get_chart` ; groupes de statut dans les options. Les webhooks, leur secret, les formulaires anonymes et ceux d'une base restreinte restent réservés à l'interface ; un jeton limité à des espaces est refusé.
+- **MCP, édition fine des pages** : `get_page_json` et `update_page_json` (document complet, version exigée), `edit_page_text` (remplacement exact d'un passage) et `insert_markdown` (au début ou après un titre).
+- **Ordre manuel des cartes et des lignes** : une carte du Kanban se dépose à une place précise (trait d'insertion), dans sa colonne ou une autre, en une seule requête ; une ligne du tableau se déplace avec sa poignée. Au clavier, « Monter » et « Descendre » dans le menu de la carte ou de la ligne. Sans effet quand la vue est triée. API : `PATCH /bases/:id/rows/:rowId` accepte `after` (ligne de la même base, ou `null` pour la tête) ; les positions sont recalculées par le serveur, sans déclencher les automatisations de modification de cellule.
+- **MCP, sous-éléments et dépendances** : `create_row` et `update_row` acceptent `parentRowId` et `blockedBy` ; `query_rows` les renvoie et filtre par `parent` ; `update_row` place une ligne avec `after`.
+- **Base modifiable dans une page** : le bloc « base » permet désormais de modifier les cellules et les cartes, d'ajouter des lignes, de glisser les cartes du Kanban, de changer de vue et d'ouvrir une ligne dans un panneau latéral, avec les droits de la base. Calendrier, chronologie et graphique y restent en lecture seule.
+- **Propriétés des cartes** : chaque vue Kanban choisit les colonnes montrées sur ses cartes (8 au plus).
+- **Groupes de statut** : chaque option d'une colonne Statut appartient à un groupe (À faire, En cours, Terminé), choisi dans le dialogue de la colonne ; c'est le groupe « Terminé », et non plus la dernière option, qui compte pour la progression et les tâches. Les bases existantes gardent leur comportement (dernière option « Terminé », première « À faire »).
+- **Colonnes du Kanban** : menu sur l'en-tête de chaque colonne (renommer, couleur, groupe, déplacer à gauche ou à droite, masquer dans cette vue, supprimer avec le nombre de cartes qui passeront en « Sans valeur »), « Ajouter un statut » (ou une option) en fin de tableau, colonnes réordonnées en glissant leur en-tête. Ces actions modifient la colonne de la base, y compris depuis le bloc intégré ; « Masquer » ne touche que la vue (`hiddenGroups`), et « Colonnes masquées » permet de les réafficher.
+- **Tableau lisible** (pleine page et bloc intégré) : largeur de colonne réglable en glissant le bord de l'en-tête ou au clavier (flèches, Début pour revenir à la largeur par défaut), « Retour à la ligne » par colonne dans le menu d'en-tête, tous deux enregistrés dans la vue (`widths`, de 80 à 800 pixels, et `wrap`) ; pour un lecteur, appliqués sans être enregistrés. Texte complet au survol d'une cellule texte.
+
+### Modifié
+- **Cellule texte** : saisie dans une zone de plusieurs lignes posée sur la cellule (Entrée valide, Maj+Entrée passe à la ligne, Échap annule).
+- **Barre d'outils de la base** : Filtrer, Trier et Nouvelle ligne restent visibles ; CSV, Colonnes, Automatisations, Formulaires et Réglages passent dans le menu « Plus ». « Nouvelle ligne » aussi en bas du bloc intégré.
+
 ## [3.21.1] - 2026-12-01
 
 ### Ajouté

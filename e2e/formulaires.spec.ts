@@ -51,7 +51,8 @@ async function apiForm(browser: Browser, baseId: string, body: Record<string, un
 const panel = (page: Page) => page.getByRole('dialog', { name: /^Formulaires de/ });
 
 async function openPanel(page: Page) {
-  await page.getByRole('button', { name: 'Formulaires', exact: true }).click();
+  await page.getByRole('button', { name: 'Plus d’actions' }).click();
+  await page.getByRole('menuitem', { name: 'Formulaires' }).click();
   await expect(panel(page).getByRole('button', { name: 'Nouveau formulaire' })).toBeVisible();
 }
 

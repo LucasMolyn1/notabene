@@ -20,6 +20,7 @@ Merci de ne pas ouvrir d’issue publique : utilisez les *GitHub Security Adviso
 - Rôle global (admin / éditeur / lecteur) croisé avec les **portées** du jeton d’API.
 - Une page inaccessible renvoie **404** (et non 403) pour ne pas révéler son existence.
 - Les jetons d’API ne peuvent être créés que depuis une session navigateur, jamais avec un autre jeton, et uniquement avec des portées autorisées par le rôle.
+- La portée **`automate`** (décochée par défaut) permet à un jeton, donc au connecteur MCP, de créer, modifier et réactiver des automatisations et des formulaires et de créer leur lien (mode comptes seulement). Ce qui est créé continue d’agir après le jeton. Restent à la session web : les webhooks d’automatisation et leur secret, les formulaires anonymes et ceux d’une base à accès restreint ; un jeton limité à des espaces ne la porte pas.
 - Suppression définitive, gestion des espaces et des réglages : administrateurs uniquement.
 - Une **permission fine en lecture seule** n'autorise aucune écriture, commentaires compris.
 - Déplacer une sous-page hors d'une zone restreinte est **réservé aux administrateurs** ; dupliquer une page restreinte conserve ses permissions ; une sous-page ne remonte pas à la racine à la restauration si son parent restreint est encore à la corbeille.

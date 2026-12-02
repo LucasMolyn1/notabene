@@ -63,17 +63,31 @@ const WITH_OPTIONS = new Set<PropertyType>(['select', 'multi_select', 'status'])
 const optionId = () => randomBytes(5).toString('hex');
 const OPTION_ID = /^[0-9a-f]{10}$/;
 
+/** Groupes d'une option de Statut : c'est le groupe `done` qui dit « terminé ». */
+export const STATUS_GROUPS = ['todo', 'doing', 'done'] as const;
+export type StatusGroup = typeof STATUS_GROUPS[number];
+
 export const optionSchema = z.object({
   id: z.string().regex(OPTION_ID).optional(),
   name: z.lazy(() => cleanName(40)),
   color: z.enum(OPTION_COLORS).default('gray'),
+  group: z.enum(STATUS_GROUPS).optional(),
 });
-export interface Option { id: string; name: string; color: typeof OPTION_COLORS[number] }
+export interface Option { id: string; name: string; color: typeof OPTION_COLORS[number]; group?: StatusGroup }
+
+/** Groupe d'une option : celui enregistré ; sinon (bases antérieures) déduit de sa place, la dernière étant « terminé ». */
+export const statusGroup = (options: Option[], i: number): StatusGroup =>
+  options[i]?.group ?? (i === options.length - 1 ? 'done' : i === 0 ? 'todo' : 'doing');
 
 
 
 // Vue : tri, filtres, colonnes masquées. Rien d'exécutable : des identifiants de colonnes, des opérateurs d'une liste fermée.
 export const FILTER_OPS = ['contains', 'eq', 'neq', 'gt', 'lt', 'empty', 'notempty'] as const;
+/** Colonnes montrées au plus sur une carte de Kanban. */
+export const MAX_CARD_FIELDS = 8;
+/** Tableau : bornes de la largeur d'une colonne réglée par glissement (pixels). */
+export const MIN_COL_WIDTH = 80;
+export const MAX_COL_WIDTH = 800;
 export const VIEW_TYPES = ['table', 'kanban', 'timeline', 'calendar', 'chart'] as const;
 export const TIMELINE_SCALES = ['day', 'week', 'month', 'quarter'] as const;
 export const CALENDAR_MODES = ['month', 'week'] as const;
@@ -110,6 +124,14 @@ export const viewConfigSchema = z.object({
     value: z.union([z.string().max(200), z.number().finite(), z.boolean()]).nullable().optional(),
   })).max(10).default([]),
   hidden: z.array(z.string().max(40)).max(MAX_PROPERTIES).default([]),
+  // `kanban` : colonnes montrées sur les cartes, dans l'ordre (absent : les trois premières colonnes visibles).
+  cardFields: z.array(z.string().max(40)).max(MAX_CARD_FIELDS).optional(),
+  // `kanban` : colonnes masquées dans cette vue (identifiants d'options de `groupBy` ; chaîne vide : « Sans valeur »).
+  hiddenGroups: z.array(z.union([z.literal(''), z.string().regex(OPTION_ID)])).max(MAX_OPTIONS + 1).optional(),
+  // `table` : largeur des colonnes en pixels (identifiant de colonne -> largeur) et colonnes dont le texte revient à la ligne.
+  widths: z.record(z.string().max(40), z.number().int().min(MIN_COL_WIDTH).max(MAX_COL_WIDTH))
+    .refine((o) => Object.keys(o).length <= MAX_PROPERTIES, 'Trop de largeurs de colonnes').optional(),
+  wrap: z.array(z.string().max(40)).max(MAX_PROPERTIES).optional(),
 }).strict();
 export type ViewConfig = z.output<typeof viewConfigSchema>;
 
@@ -174,7 +196,7 @@ function normalizeOptions(type: PropertyType, input: z.input<typeof optionSchema
   const known = new Set((keep ?? []).map((o) => o.id));
   const names = new Set<string>();
   const ids = new Set<string>();
-  return list.map((o) => {
+  const out: Option[] = list.map((o) => {
     const parsed = optionSchema.parse(o);
     const key = parsed.name.toLocaleLowerCase('fr');
     if (names.has(key)) throw new HttpError(400, `Option en double : ${parsed.name}`);
@@ -184,8 +206,14 @@ function normalizeOptions(type: PropertyType, input: z.input<typeof optionSchema
     if (id && !known.has(id)) id = undefined;
     if (!id || ids.has(id)) id = optionId();
     ids.add(id);
-    return { id, name: parsed.name, color: parsed.color };
+    if (parsed.group && type !== 'status') throw new HttpError(400, 'Seule une colonne Statut range ses options par groupe');
+    return { id, name: parsed.name, color: parsed.color, ...(parsed.group ? { group: parsed.group } : {}) };
   });
+  if (type !== 'status') return out;
+  // Chaque option d'un Statut a un groupe : celui fourni, sinon celui qu'elle avait. Une option ajoutée à une colonne existante
+  // est « en cours » (elle ne devient pas « terminé » parce qu'elle est en dernier) ; à la création, le groupe suit la place.
+  const before = new Map((keep ?? []).map((o, i, all) => [o.id, statusGroup(all, i)]));
+  return out.map((o, i) => ({ ...o, group: o.group ?? before.get(o.id) ?? (keep?.length ? 'doing' : statusGroup(out, i)) }));
 }
 
 /**
@@ -353,7 +381,15 @@ export function updateProperty(db: DB, baseId: string, id: string, input: { name
         }
         return false;
       };
-      if (removed.length) { rewriteRows(db, baseId, drop); rewriteTemplates(db, baseId, drop); }
+      if (removed.length) {
+        rewriteRows(db, baseId, drop); rewriteTemplates(db, baseId, drop);
+        // Les vues Kanban rangées par cette colonne ne masquent plus une option qui n'existe plus.
+        for (const v of viewsOf(db, baseId)) {
+          const hg = v.config.hiddenGroups;
+          if (v.config.groupBy !== id || !hg?.some((g) => removed.includes(g))) continue;
+          db.prepare('UPDATE base_views SET config = ? WHERE id = ?').run(JSON.stringify({ ...v.config, hiddenGroups: hg.filter((g) => !removed.includes(g)) }), v.id);
+        }
+      }
     }
     return propertyById(db, baseId, id);
   })();
@@ -451,6 +487,12 @@ function remapView(c: ViewConfig, map: (id: string) => string | undefined): View
     sort: c.sort.flatMap((s) => { const p = map(s.propertyId); return p ? [{ ...s, propertyId: p }] : []; }),
     filters: c.filters.flatMap((f) => { const p = map(f.propertyId); return p ? [{ ...f, propertyId: p }] : []; }),
     hidden: ids(c.hidden),
+    ...(type === 'kanban' && c.cardFields ? { cardFields: ids(c.cardFields) } : {}),
+    // Identifiants d'options : conservés tels quels à la duplication (les options sont recopiées avec leurs identifiants).
+    ...(type === 'kanban' && c.hiddenGroups ? { hiddenGroups: c.hiddenGroups } : {}),
+    // Tableau : largeurs et retour à la ligne des colonnes qui existent encore (ou leurs copies).
+    ...(type === 'table' && c.widths ? { widths: Object.fromEntries(Object.entries(c.widths).flatMap(([k, w]) => { const m = map(k); return m ? [[m, w]] : []; })) } : {}),
+    ...(type === 'table' && c.wrap ? { wrap: ids(c.wrap) } : {}),
   };
 }
 
@@ -786,6 +828,34 @@ export function patchRow(ctx: Ctx, rowId: string, patch: Record<string, unknown>
   })();
 }
 
+/**
+ * Ordre manuel : place la ligne juste après `after` (ligne de la même base) ou en tête (null). Les positions sont recalculées ici,
+ * dans une transaction, sur l'ordre de lecture (position, création, identifiant) : jamais un nombre venu du client. Le parent ne
+ * change pas ; l'ordre entre lignes sœurs suit l'ordre global.
+ */
+export function moveRow(db: DB, baseId: string, rowId: string, after: string | null): void {
+  db.transaction(() => {
+    const ids = (db.prepare('SELECT id FROM base_rows WHERE base_id = ? ORDER BY position, created_at, id').all(baseId) as { id: string }[]).map((r) => r.id);
+    const from = ids.indexOf(rowId);
+    if (from < 0) throw new HttpError(404, 'Ligne introuvable');
+    if (after === rowId) throw new HttpError(400, 'Une ligne ne peut pas être placée après elle-même');
+    ids.splice(from, 1);
+    let to = 0;
+    if (after !== null) {
+      const i = ids.indexOf(after);
+      if (i < 0) throw new HttpError(400, 'Ligne de référence introuvable dans cette base');
+      // Sous-éléments actifs : on se place parmi ses lignes sœurs seulement.
+      const parentOf = db.prepare('SELECT parent_id FROM base_rows WHERE id = ?').pluck();
+      const subitems = db.prepare('SELECT subitems FROM base_settings WHERE base_id = ?').pluck().get(baseId);
+      if (subitems && parentOf.get(after) !== parentOf.get(rowId)) throw new HttpError(400, 'La ligne de référence n’a pas le même parent');
+      to = i + 1;
+    }
+    ids.splice(to, 0, rowId);
+    const upd = db.prepare('UPDATE base_rows SET position = ? WHERE id = ? AND position IS NOT ?');
+    ids.forEach((id, i) => upd.run(i, id, i));
+  })();
+}
+
 /** Lignes demandées et tous leurs sous-éléments (de la même base). */
 export function withDescendants(db: DB, baseId: string, ids: string[]): string[] {
   return (db.prepare(`WITH RECURSIVE t(id) AS (
@@ -1095,7 +1165,8 @@ export function checkViewConfig(db: DB, baseId: string, config: ViewConfig): Vie
   const props = propertiesOf(db, baseId);
   const ids = new Set(props.map((p) => p.id));
   const all = [
-    ...config.sort.map((s) => s.propertyId), ...config.filters.map((f) => f.propertyId), ...config.hidden,
+    ...config.sort.map((s) => s.propertyId), ...config.filters.map((f) => f.propertyId), ...config.hidden, ...(config.cardFields ?? []),
+    ...Object.keys(config.widths ?? {}), ...(config.wrap ?? []),
     ...[config.groupBy, config.colorBy, config.dateId, config.endId, config.valueId].filter((x): x is string => x !== undefined),
   ];
   if (all.some((id) => !ids.has(id))) throw new HttpError(400, 'La vue cite une colonne inconnue');
@@ -1125,6 +1196,16 @@ export function checkViewConfig(db: DB, baseId: string, config: ViewConfig): Vie
     if (config.groupBy !== undefined && !choice(config.groupBy)) throw new HttpError(400, 'Une chronologie se regroupe selon une colonne Sélection ou Statut');
     if (config.colorBy !== undefined && !choice(config.colorBy)) throw new HttpError(400, 'Une chronologie se colore selon une colonne Sélection ou Statut');
   } else if (config.groupBy !== undefined && !chart) throw new HttpError(400, 'Seules les vues Kanban, chronologie et graphique se rangent par colonne');
+  if (config.cardFields !== undefined && config.type !== 'kanban') throw new HttpError(400, 'Les colonnes des cartes ne concernent que le Kanban');
+  if (config.cardFields && new Set(config.cardFields).size !== config.cardFields.length) throw new HttpError(400, 'Une colonne est citée deux fois sur les cartes');
+  if (config.hiddenGroups !== undefined) {
+    if (config.type !== 'kanban') throw new HttpError(400, 'Les colonnes masquées ne concernent que le Kanban');
+    if (new Set(config.hiddenGroups).size !== config.hiddenGroups.length) throw new HttpError(400, 'Une colonne est masquée deux fois');
+    const known = new Set(props.find((x) => x.id === config.groupBy)?.options.map((o) => o.id));
+    if (config.hiddenGroups.some((g) => g !== '' && !known.has(g))) throw new HttpError(400, 'La vue masque une option inconnue');
+  }
+  if ((config.widths !== undefined || config.wrap !== undefined) && config.type !== 'table') throw new HttpError(400, 'Largeurs et retour à la ligne ne concernent que le tableau');
+  if (config.wrap && new Set(config.wrap).size !== config.wrap.length) throw new HttpError(400, 'Une colonne est citée deux fois pour le retour à la ligne');
   if (config.type !== 'timeline' && (config.scale !== undefined || config.colorBy !== undefined)) throw new HttpError(400, 'Échelle et couleur ne concernent que la chronologie');
   if (config.type === 'calendar') {
     // Début : une colonne Date ou Plage de dates ; une plage porte sa propre fin (pas de colonne de fin en plus).
@@ -1151,6 +1232,10 @@ export function checkViewConfig(db: DB, baseId: string, config: ViewConfig): Vie
     ...(chart && valueId !== undefined ? { valueId } : {}),
     ...(chart ? { limit: config.limit ?? 20 } : {}),
     sort: config.sort, filters: config.filters, hidden: config.hidden,
+    ...(config.cardFields !== undefined ? { cardFields: config.cardFields } : {}),
+    ...(config.hiddenGroups !== undefined ? { hiddenGroups: config.hiddenGroups } : {}),
+    ...(config.widths !== undefined ? { widths: config.widths } : {}),
+    ...(config.wrap !== undefined ? { wrap: config.wrap } : {}),
   };
 }
 

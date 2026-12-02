@@ -689,6 +689,86 @@ describe('Kanban et bloc intégré', () => {
     expect(after.every((v) => v.config.type === 'table' && v.config.groupBy === undefined)).toBe(true);
   });
 
+  it('groupes de statut : déduits à la création, conservés, ajout en dernier non « terminé »', async () => {
+    const { ed, id, status, multi } = await board();
+    type P = { id: string; options: { id: string; name: string; color: string; group?: string }[] };
+    const opts = (status as unknown as P).options;
+    expect(opts.map((o) => o.group)).toEqual(['todo', 'doing', 'done']);
+    const url = `/api/v3/bases/${id}/properties/${status.id}`;
+    const patched = (await call(ed, 'PATCH', url, { options: [...opts.map(({ id: oid, name, color }) => ({ id: oid, name, color })), { name: 'Annulé' }] })).json() as P;
+    expect(patched.options.map((o) => o.group)).toEqual(['todo', 'doing', 'done', 'doing']);
+    expect((await call(ed, 'PATCH', url, { options: [{ name: 'x', group: 'fini' }] })).statusCode).toBe(400);
+    expect((await call(ed, 'PATCH', `/api/v3/bases/${id}/properties/${multi.id}`, { options: [{ name: 'a', group: 'done' }] })).statusCode).toBe(400);
+  });
+
+  it('colonnes des cartes : Kanban seulement, colonnes de la base, sans doublon ; retirées avec la colonne, remappées à la duplication', async () => {
+    const { ed, id, status, multi, txt } = await board();
+    expect((await post(ed, id, { type: 'table', cardFields: [txt] })).statusCode).toBe(400);
+    expect((await post(ed, id, { type: 'kanban', groupBy: status.id, cardFields: ['fantome'] })).statusCode).toBe(400);
+    expect((await post(ed, id, { type: 'kanban', groupBy: status.id, cardFields: [txt, txt] })).statusCode).toBe(400);
+    expect((await post(ed, id, { type: 'kanban', groupBy: status.id, cardFields: Array(9).fill(txt) })).statusCode).toBe(400);
+    expect((await post(ed, id, { type: 'kanban', groupBy: status.id, cardFields: [multi.id, txt] })).statusCode).toBe(201);
+    type V = { config: { type: string; cardFields?: string[] } };
+    const kanban = () => get(ed, id).then((b) => (b.views as V[]).find((v) => v.config.type === 'kanban')!);
+    expect((await kanban()).config.cardFields).toEqual([multi.id, txt]);
+    const dup = (await call(ed, 'POST', `/api/v3/pages/${id}/duplicate`)).json() as { id: string };
+    const copy = await get(ed, dup.id);
+    const copyMulti = copy.properties.find((p) => p.name === 'Tags')!;
+    expect((copy.views as V[]).find((v) => v.config.type === 'kanban')!.config.cardFields).toEqual([copyMulti.id, copy.properties[0]!.id]);
+    expect((await call(ed, 'DELETE', `/api/v3/bases/${id}/properties/${multi.id}`)).statusCode).toBe(204);
+    expect((await kanban()).config.cardFields).toEqual([txt]);
+  });
+
+  it('largeurs et retour à la ligne : tableau seulement, colonnes de la base, bornes ; retirés avec la colonne, remappés à la duplication', async () => {
+    const { ed, id, status, multi, txt } = await board();
+    expect((await post(ed, id, { type: 'kanban', groupBy: status.id, widths: { [txt]: 200 } })).statusCode).toBe(400);
+    expect((await post(ed, id, { type: 'kanban', groupBy: status.id, wrap: [txt] })).statusCode).toBe(400);
+    expect((await post(ed, id, { type: 'table', widths: { fantome: 200 } })).statusCode).toBe(400);
+    expect((await post(ed, id, { type: 'table', wrap: ['fantome'] })).statusCode).toBe(400);
+    expect((await post(ed, id, { type: 'table', widths: { [txt]: 79 } })).statusCode).toBe(400);
+    expect((await post(ed, id, { type: 'table', widths: { [txt]: 801 } })).statusCode).toBe(400);
+    expect((await post(ed, id, { type: 'table', widths: { [txt]: 120.5 } })).statusCode).toBe(400);
+    expect((await post(ed, id, { type: 'table', wrap: [txt, txt] })).statusCode).toBe(400);
+    expect((await post(ed, id, { type: 'table', widths: { [txt]: 320, [multi.id]: 80 }, wrap: [txt, multi.id] })).statusCode).toBe(201);
+    type V = { config: { type: string; widths?: Record<string, number>; wrap?: string[] } };
+    const table = () => get(ed, id).then((b) => (b.views as V[]).find((v) => v.config.wrap)!);
+    expect((await table()).config).toMatchObject({ widths: { [txt]: 320, [multi.id]: 80 }, wrap: [txt, multi.id] });
+    const dup = (await call(ed, 'POST', `/api/v3/pages/${id}/duplicate`)).json() as { id: string };
+    const copy = await get(ed, dup.id);
+    const copyMulti = copy.properties.find((p) => p.name === 'Tags')!.id;
+    const copyTxt = copy.properties[0]!.id;
+    expect((copy.views as V[]).find((v) => v.config.wrap)!.config).toMatchObject({ widths: { [copyTxt]: 320, [copyMulti]: 80 }, wrap: [copyTxt, copyMulti] });
+    expect((await call(ed, 'DELETE', `/api/v3/bases/${id}/properties/${multi.id}`)).statusCode).toBe(204);
+    expect((await table()).config).toMatchObject({ widths: { [txt]: 320 }, wrap: [txt] });
+    expect((await table()).config.widths).toEqual({ [txt]: 320 });
+  });
+
+  it('colonnes masquées : Kanban seulement, options de la colonne de rangement, sans doublon ; nettoyées, conservées à la duplication', async () => {
+    const { ed, id, status, txt } = await board();
+    type O = { id: string; name: string; color: string; group?: string };
+    const opts = (status as unknown as { options: O[] }).options;
+    const [a, b] = [opts[0]!.id, opts[1]!.id];
+    expect((await post(ed, id, { type: 'table', hiddenGroups: [a] })).statusCode).toBe(400);
+    expect((await post(ed, id, { type: 'kanban', groupBy: status.id, hiddenGroups: ['0123456789'] })).statusCode).toBe(400);
+    expect((await post(ed, id, { type: 'kanban', groupBy: status.id, hiddenGroups: [txt] })).statusCode).toBe(400);
+    expect((await post(ed, id, { type: 'kanban', groupBy: status.id, hiddenGroups: [a, a] })).statusCode).toBe(400);
+    expect((await post(ed, id, { type: 'kanban', groupBy: status.id, hiddenGroups: Array(102).fill('') })).statusCode).toBe(400);
+    expect((await post(ed, id, { type: 'kanban', groupBy: status.id, hiddenGroups: [a, b, ''] })).statusCode).toBe(201);
+    type V = { config: { type: string; hiddenGroups?: string[] } };
+    const kanban = () => get(ed, id).then((x) => (x.views as V[]).find((v) => v.config.type === 'kanban')!);
+    expect((await kanban()).config.hiddenGroups).toEqual([a, b, '']);
+    const dup = (await call(ed, 'POST', `/api/v3/pages/${id}/duplicate`)).json() as { id: string };
+    const copy = await get(ed, dup.id);
+    expect((copy.views as V[]).find((v) => v.config.type === 'kanban')!.config.hiddenGroups).toEqual([a, b, '']);
+    // Une option retirée de la colonne ne reste pas masquée.
+    const url = `/api/v3/bases/${id}/properties/${status.id}`;
+    expect((await call(ed, 'PATCH', url, { options: opts.filter((o) => o.id !== a) })).statusCode).toBe(200);
+    expect((await kanban()).config.hiddenGroups).toEqual([b, '']);
+    // Sans sa colonne de rangement, la vue redevient un tableau et perd ses colonnes masquées.
+    expect((await call(ed, 'DELETE', url)).statusCode).toBe(204);
+    expect((await get(ed, id)).views.every((v: V) => v.config.hiddenGroups === undefined)).toBe(true);
+  });
+
   it('déplacer une carte, c’est modifier la cellule de rangement ; une option inconnue est refusée', async () => {
     const { ed, id, status } = await board();
     const row = (await call(ed, 'POST', `/api/v3/bases/${id}/rows`, { values: { [status.id]: status.options[0]!.id } })).json() as { id: string };
@@ -886,5 +966,73 @@ describe('lecture paginée des lignes', () => {
     const admin = await login('admin@example.com');
     expect((await call(admin, 'PUT', `/api/v3/pages/${id}/permissions`, { entries: [{ userId: 'ed1', level: 'write' }] })).statusCode).toBe(200);
     expect((await call(await login('ed2@example.com'), 'GET', `/api/v3/bases/${id}/rows?limit=10`)).statusCode).toBe(404);
+  });
+});
+
+describe('ordre manuel (after)', () => {
+  const ordre = async (s: S, base: string) => (await get(s, base)).rows.map((r) => r.id);
+  const ajout = async (s: S, base: string, a: string, nom: string) =>
+    ((await call(s, 'POST', `/api/v3/bases/${base}/rows`, { values: { [a]: nom } })).json() as { id: string }).id;
+
+  it('déplace en tête, après une ligne, en fin ; positions calculées serveur ; pagination cohérente', async () => {
+    const ed = await login('ed1@example.com');
+    const b = await newBase(ed);
+    const a = b.properties[0]!.id;
+    const [r1, r2, r3, r4] = [await ajout(ed, b.page.id, a, '1'), await ajout(ed, b.page.id, a, '2'), await ajout(ed, b.page.id, a, '3'), await ajout(ed, b.page.id, a, '4')];
+    const avant = (await get(ed, b.page.id)).rows.find((r) => r.id === r3) as unknown as { updatedAt: number };
+    const res = await call(ed, 'PATCH', `/api/v3/bases/${b.page.id}/rows/${r3}`, { after: null });
+    expect(res.statusCode).toBe(200);
+    expect(await ordre(ed, b.page.id)).toEqual([r3, r1, r2, r4]);
+    // Déplacement seul : la date de modification ne bouge pas.
+    expect((res.json() as { updatedAt: number }).updatedAt).toBe(avant.updatedAt);
+    await call(ed, 'PATCH', `/api/v3/bases/${b.page.id}/rows/${r3}`, { after: r4 });
+    expect(await ordre(ed, b.page.id)).toEqual([r1, r2, r4, r3]);
+    await call(ed, 'PATCH', `/api/v3/bases/${b.page.id}/rows/${r1}`, { after: r2 });
+    expect(await ordre(ed, b.page.id)).toEqual([r2, r1, r4, r3]);
+    // Un nombre fourni par le client est ignoré (champ inconnu).
+    await call(ed, 'PATCH', `/api/v3/bases/${b.page.id}/rows/${r3}`, { position: -5 });
+    expect(await ordre(ed, b.page.id)).toEqual([r2, r1, r4, r3]);
+    const vus: string[] = [];
+    let cursor: string | null = null;
+    do {
+      const body = (await call(ed, 'GET', `/api/v3/bases/${b.page.id}/rows?limit=1${cursor ? `&cursor=${cursor}` : ''}`)).json() as { items: { id: string }[]; nextCursor: string | null };
+      vus.push(...body.items.map((r) => r.id));
+      cursor = body.nextCursor;
+    } while (cursor);
+    expect(vus).toEqual([r2, r1, r4, r3]);
+  });
+
+  it('refuse soi-même, une ligne d’une autre base, une ligne inconnue ; lecteur refusé', async () => {
+    const ed = await login('ed1@example.com');
+    const b = await newBase(ed);
+    const c = await newBase(ed, 'Autre');
+    const a = b.properties[0]!.id;
+    const r1 = await ajout(ed, b.page.id, a, '1');
+    const r2 = await ajout(ed, b.page.id, a, '2');
+    const ailleurs = await ajout(ed, c.page.id, c.properties[0]!.id, 'x');
+    expect((await call(ed, 'PATCH', `/api/v3/bases/${b.page.id}/rows/${r1}`, { after: r1 })).statusCode).toBe(400);
+    expect((await call(ed, 'PATCH', `/api/v3/bases/${b.page.id}/rows/${r1}`, { after: ailleurs })).statusCode).toBe(400);
+    expect((await call(ed, 'PATCH', `/api/v3/bases/${b.page.id}/rows/${ailleurs}`, { after: r1 })).statusCode).toBe(404);
+    expect((await call(ed, 'PATCH', `/api/v3/bases/${b.page.id}/rows/${r1}`, { after: 'inconnue' })).statusCode).toBe(400);
+    const rd = await login('rd@example.com');
+    expect([403, 404]).toContain((await call(rd, 'PATCH', `/api/v3/bases/${b.page.id}/rows/${r2}`, { after: null })).statusCode);
+    expect(await ordre(ed, b.page.id)).toEqual([r1, r2]);
+  });
+
+  it('after et values ensemble ; sous-élément : ordre entre sœurs, parent inchangé ; un refus n’écrit rien', async () => {
+    const ed = await login('ed1@example.com');
+    const b = await newBase(ed);
+    const a = b.properties[0]!.id;
+    const p = await ajout(ed, b.page.id, a, 'P');
+    const e1 = await ajout(ed, b.page.id, a, 'e1');
+    const e2 = await ajout(ed, b.page.id, a, 'e2');
+    for (const e of [e1, e2]) await call(ed, 'PATCH', `/api/v3/bases/${b.page.id}/rows/${e}`, { parentId: p });
+    const res = await call(ed, 'PATCH', `/api/v3/bases/${b.page.id}/rows/${e2}`, { after: p, values: { [a]: 'e2 bis' } });
+    expect(res.statusCode).toBe(200);
+    const rows = (await get(ed, b.page.id)).rows as unknown as { id: string; parentId: string | null; values: Record<string, unknown> }[];
+    expect(rows.map((r) => r.id)).toEqual([p, e2, e1]);
+    expect(rows.find((r) => r.id === e2)).toMatchObject({ parentId: p, values: { [a]: 'e2 bis' } });
+    expect((await call(ed, 'PATCH', `/api/v3/bases/${b.page.id}/rows/${e1}`, { after: e1, values: { [a]: 'non' } })).statusCode).toBe(400);
+    expect((await get(ed, b.page.id)).rows.find((r) => r.id === e1)!.values).toEqual({ [a]: 'e1' });
   });
 });
