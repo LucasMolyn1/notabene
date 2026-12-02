@@ -12,6 +12,7 @@ import { assertSafeUrl } from '../lib/webhooks.js';
 import { randomBytes } from 'node:crypto';
 import type { DocNode } from '../lib/content.js';
 import { OPTION_COLORS, ROLLUP_FNS } from '../lib/bases.js';
+import { MAX_BLOCKERS } from '../lib/base-project.js';
 
 const PROTOCOLS = ['2025-06-18', '2025-03-26', '2024-11-05'];
 
@@ -113,7 +114,7 @@ async function markdownIn(call: Call, md: string): Promise<{ doc: { type: 'doc';
 
 // ---------- Bases : colonnes et cellules désignées par leur nom, options par leur libellé ----------
 interface BaseProp { id: string; name: string; type: string; options?: { id: string; name: string; color?: string }[]; config?: { targetId?: string; relationId?: string; targetPropertyId?: string | null; fn?: string } }
-interface BaseRow { id: string; values: Record<string, unknown>; parentId: string | null; updatedAt: number }
+interface BaseRow { id: string; values: Record<string, unknown>; parentId: string | null; updatedAt: number; blockedBy?: string[] }
 interface BaseDoc { page: { id: string; title: string; spaceId: string }; canWrite: boolean; properties: BaseProp[]; rows: BaseRow[]; views: { id: string; name: string; config: unknown }[]; settings: unknown; rowTemplates?: { id: string; name: string; values: Record<string, unknown> }[] }
 
 const readBase = async (call: Call, id: string) => JSON.parse(ok(await call('GET', `/api/v3/bases/${id}`))) as BaseDoc;
@@ -150,9 +151,24 @@ const valuesIn = (props: BaseProp[], values: Record<string, unknown>) =>
 // Deux colonnes de même nom (casse ignorée) ne s'écrasent pas : la clé devient « nom (identifiant) ».
 const keyOf = (props: BaseProp[], p: BaseProp) => (props.filter((x) => x.name.toLowerCase() === p.name.toLowerCase()).length > 1 ? `${p.name} (${p.id})` : p.name);
 const rowOut = (props: BaseProp[], r: BaseRow) => ({
-  id: r.id, ...(r.parentId ? { parentId: r.parentId } : {}), updatedAt: r.updatedAt,
+  id: r.id, ...(r.parentId ? { parentId: r.parentId } : {}), ...(r.blockedBy?.length ? { blockedBy: r.blockedBy } : {}), updatedAt: r.updatedAt,
   values: Object.fromEntries(props.flatMap((p) => (r.values[p.id] === undefined ? [] : [[keyOf(props, p), readable(p, r.values[p.id])]]))),
 });
+
+// Sous-éléments et dépendances : l'API refuse (réglage désactivé, autre base, boucle).
+const rowLinks = {
+  parentRowId: idSchema.nullable().optional().describe('Ligne parente (sous-éléments activés) ; null : à la racine'),
+  blockedBy: z.array(idSchema).max(MAX_BLOCKERS).optional().describe('Lignes bloquantes (dépendances activées), liste complète'),
+};
+const linksIn = (a: { parentRowId?: string | null; blockedBy?: string[] }) => ({
+  ...(a.parentRowId !== undefined ? { parentId: a.parentRowId } : {}), ...(a.blockedBy !== undefined ? { blockedBy: a.blockedBy } : {}),
+});
+
+function checkLinks(b: BaseDoc, a: { parentRowId?: string | null; blockedBy?: string[] }) {
+  const s = b.settings as { subitems?: boolean; dependencies?: boolean } | undefined;
+  if (a.parentRowId && !s?.subitems) throw new Error('Les sous-éléments ne sont pas activés sur cette base (update_base_settings)');
+  if (a.blockedBy?.length && !s?.dependencies) throw new Error('Les dépendances ne sont pas activées sur cette base (update_base_settings)');
+}
 
 const textOf = (v: unknown): string => {
   if (v === null || v === undefined) return '';
@@ -398,13 +414,14 @@ const TOOLS: Tool[] = [
       filters: z.array(FILTER).max(10).default([]),
       sort: z.array(z.object({ property: z.string().trim().min(1).max(80), dir: z.enum(['asc', 'desc']).default('asc') })).max(3).default([]),
       limit: z.number().int().min(1).max(200).default(50),
+      parent: idSchema.optional().describe('Sous-éléments : « root » pour les lignes racines, ou l’identifiant d’une ligne pour ses enfants directs'),
     }),
-    run: async (a: { id: string; filters: z.output<typeof FILTER>[]; sort: { property: string; dir: 'asc' | 'desc' }[]; limit: number }, call) => {
+    run: async (a: { parent?: string; id: string; filters: z.output<typeof FILTER>[]; sort: { property: string; dir: 'asc' | 'desc' }[]; limit: number }, call) => {
       const b = await readBase(call, a.id);
       const filters = a.filters.map((f) => ({ ...f, p: findProp(b.properties, f.property) }));
       const sorts = a.sort.map((s) => ({ ...s, p: findProp(b.properties, s.property) }));
       const cell = (r: BaseRow, p: BaseProp) => readable(p, r.values[p.id]);
-      const rows = b.rows.filter((r) => filters.every((f) => matches(cell(r, f.p), f.op, f.value)));
+      const rows = b.rows.filter((r) => (a.parent === undefined || (r.parentId ?? 'root') === a.parent) && filters.every((f) => matches(cell(r, f.p), f.op, f.value)));
       if (sorts.length) rows.sort((x, y) => { for (const s of sorts) { const c = compare(cell(x, s.p), cell(y, s.p)); if (c) return s.dir === 'desc' && !(isEmpty(cell(x, s.p)) || isEmpty(cell(y, s.p))) ? -c : c; } return 0; });
       return JSON.stringify({ total: rows.length, truncated: rows.length > a.limit, rows: rows.slice(0, a.limit).map((r) => rowOut(b.properties, r)) });
     },
@@ -528,11 +545,12 @@ const TOOLS: Tool[] = [
     },
   },
   {
-    name: 'create_row', description: 'Ajoute une ligne à une base. values : { « nom de colonne » : valeur } ; une option se donne par son libellé, une date en AAAA-MM-JJ, une case à cocher en true/false. Les colonnes calculées (formule, cumul, dates automatiques) ne s’écrivent pas. Nécessite la portée write.', scope: 'write', readOnly: false,
-    schema: z.object({ id: idSchema, values: cellValues.default({}), templateId: idSchema.optional().describe('Modèle de ligne de la même base') }),
-    run: async (a: { id: string; values: Record<string, unknown>; templateId?: string }, call) => {
+    name: 'create_row', description: 'Ajoute une ligne à une base (parentRowId : sous-ligne). values : { « nom de colonne » : valeur } ; une option se donne par son libellé, une date en AAAA-MM-JJ, une case à cocher en true/false. Les colonnes calculées (formule, cumul, dates automatiques) ne s’écrivent pas. Nécessite la portée write.', scope: 'write', readOnly: false,
+    schema: z.object({ id: idSchema, values: cellValues.default({}), templateId: idSchema.optional().describe('Modèle de ligne de la même base'), ...rowLinks }),
+    run: async (a: { id: string; values: Record<string, unknown>; templateId?: string; parentRowId?: string | null; blockedBy?: string[] }, call) => {
       const b = await readBase(call, a.id);
-      const row = JSON.parse(ok(await call('POST', `/api/v3/bases/${a.id}/rows`, { values: valuesIn(b.properties, a.values), ...(a.templateId ? { templateId: a.templateId } : {}) }))) as BaseRow;
+      checkLinks(b, a);
+      const row = JSON.parse(ok(await call('POST', `/api/v3/bases/${a.id}/rows`, { values: valuesIn(b.properties, a.values), ...(a.templateId ? { templateId: a.templateId } : {}), ...linksIn(a) }))) as BaseRow;
       return JSON.stringify(rowOut(b.properties, row));
     },
   },
@@ -560,13 +578,16 @@ const TOOLS: Tool[] = [
       content: z.string().max(100_000).optional(),
       mode: z.enum(['append', 'replace']).default('append'),
       expectedVersion: z.number().int().min(1).nullable().optional(),
-    }).refine((v) => (v.values !== undefined && Object.keys(v.values).length > 0) || v.content !== undefined, { message: 'Rien à modifier : fournissez values ou content' })
+      ...rowLinks,
+      after: idSchema.nullable().optional().describe('Ordre manuel : placer la ligne juste après celle-ci (même base) ; null : en tête'),
+    }).refine((v) => (v.values !== undefined && Object.keys(v.values).length > 0) || v.content !== undefined || v.parentRowId !== undefined || v.blockedBy !== undefined || v.after !== undefined, { message: 'Rien à modifier : fournissez values, content, parentRowId, blockedBy ou after' })
       .refine((v) => v.mode !== 'replace' || (v.content !== undefined && v.content.trim() !== '' && v.expectedVersion !== undefined), {
         message: 'Le mode replace exige un content non vide et expectedVersion (lisez la version avec get_row ; null si la ligne n’a pas de page)',
       }),
-    run: async (a: { id: string; rowId: string; values?: Record<string, unknown>; content?: string; mode: 'append' | 'replace'; expectedVersion?: number | null }, call) => {
+    run: async (a: { parentRowId?: string | null; blockedBy?: string[]; after?: string | null; id: string; rowId: string; values?: Record<string, unknown>; content?: string; mode: 'append' | 'replace'; expectedVersion?: number | null }, call) => {
       const b = await readBase(call, a.id);
       if (!b.rows.some((r) => r.id === a.rowId)) throw new Error('Ligne introuvable dans cette base');
+      checkLinks(b, a);
       // Contenu : version vérifiée et Markdown converti AVANT toute écriture, pour ne rien modifier à moitié sur un refus.
       let page: { id: string; version: number; content: { content?: unknown[] } } | null = null;
       let added: unknown[] = [];
@@ -583,8 +604,9 @@ const TOOLS: Tool[] = [
         added = md.doc.content;
       }
       let row: BaseRow | undefined;
-      if (a.values && Object.keys(a.values).length) {
-        row = (JSON.parse(ok(await call('PATCH', `/api/v3/bases/${a.id}/rows/${a.rowId}`, { values: valuesIn(b.properties, a.values) }))) as { row: BaseRow }).row;
+      const links = { ...linksIn(a), ...(a.after !== undefined ? { after: a.after } : {}) };
+      if ((a.values && Object.keys(a.values).length) || Object.keys(links).length) {
+        row = (JSON.parse(ok(await call('PATCH', `/api/v3/bases/${a.id}/rows/${a.rowId}`, { values: valuesIn(b.properties, a.values ?? {}), ...links }))) as { row: BaseRow }).row;
       }
       let version: number | null = null;
       if (page) {

@@ -285,6 +285,38 @@ describe('serveur MCP : bases', () => {
     expect((await call(editor, rpc('tools/list'))).json().result.tools.map((t: { name: string }) => t.name)).toEqual(expect.arrayContaining(['create_row', 'update_row']));
   });
 
+  it('sous-éléments : crée une sous-ligne, change de parent, refuse boucle, autre base, réglage désactivé et jeton en lecture', async () => {
+    const admin = await token('admin', ['read', 'write', 'admin']);
+    const base = await newBase(admin, publicSpace());
+    const other = await newBase(admin, publicSpace());
+    const row = async (id: string, Tâche: string, more: object = {}) => (data(await tool(admin, 'create_row', { id, values: { Tâche }, ...more })) as { id: string }).id;
+    const a = await row(base, 'A');
+    const foreign = await row(other, 'X');
+    expect(failed(await tool(admin, 'create_row', { id: base, parentRowId: a }))).toBe(true); // sous-éléments désactivés
+    await tool(admin, 'update_base_settings', { id: base, subitems: true });
+    const b = await row(base, 'B', { parentRowId: a });
+    const children = async (parent: string) => (data(await tool(admin, 'query_rows', { id: base, parent })) as { rows: { id: string; parentId?: string }[] }).rows.map((r) => r.id);
+    expect(await children(a)).toEqual([b]);
+    expect(await children('root')).not.toContain(b);
+    expect(failed(await tool(admin, 'update_row', { id: base, rowId: a, parentRowId: b }))).toBe(true); // boucle
+    expect(failed(await tool(admin, 'update_row', { id: base, rowId: b, parentRowId: foreign }))).toBe(true); // autre base
+    const reader = await token('editor', ['read']);
+    expect(failed(await tool(reader, 'update_row', { id: base, rowId: b, parentRowId: null }))).toBe(true);
+    await tool(admin, 'update_row', { id: base, rowId: b, parentRowId: null });
+    expect(await children('root')).toContain(b);
+    expect(failed(await tool(admin, 'update_row', { id: base, rowId: b, blockedBy: [a] }))).toBe(true); // dépendances désactivées
+    await tool(admin, 'update_base_settings', { id: base, dependencies: true });
+    expect(failed(await tool(admin, 'update_row', { id: base, rowId: b, blockedBy: [a] }))).toBe(false);
+    // Ordre manuel : after (null = en tête), ligne d'une autre base refusée.
+    const order = async () => (data(await tool(admin, 'query_rows', { id: base })) as { rows: { id: string }[] }).rows.map((r) => r.id);
+    await tool(admin, 'update_row', { id: base, rowId: b, after: null });
+    expect(await order()).toEqual([b, a]);
+    await tool(admin, 'update_row', { id: base, rowId: b, after: a });
+    expect(await order()).toEqual([a, b]);
+    expect(failed(await tool(admin, 'update_row', { id: base, rowId: b, after: foreign }))).toBe(true);
+    expect(failed(await tool(reader, 'update_row', { id: base, rowId: b, after: null }))).toBe(true);
+  });
+
   it('liste, interroge (filtre, tri) et modifie des lignes par noms de colonnes et libellés d’options', async () => {
     const admin = await token('admin', ['read', 'write', 'admin']);
     const base = await newBase(admin, publicSpace());
