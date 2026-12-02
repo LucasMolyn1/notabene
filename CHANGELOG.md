@@ -4,7 +4,7 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Numérotation
 
 La version de référence est le champ `version` de `package.json` ; le premier titre de ce fichier doit toujours lui correspondre (un test le vérifie). Procédure de release : voir le README, « Versions et releases ».
 
-## Non publié
+## [3.22.0] - 2026-12-02
 
 ### Ajouté
 - **MCP, modèles, import et export** : créer, renommer et supprimer un modèle de page ; importer un export Notion (simulation par défaut) ; obtenir le lien de téléchargement ZIP d'une page ou d'un espace.
@@ -22,6 +22,11 @@ La version de référence est le champ `version` de `package.json` ; le premier 
 ### Modifié
 - **Cellule texte** : saisie dans une zone de plusieurs lignes posée sur la cellule (Entrée valide, Maj+Entrée passe à la ligne, Échap annule).
 - **Barre d'outils de la base** : Filtrer, Trier et Nouvelle ligne restent visibles ; CSV, Colonnes, Automatisations, Formulaires et Réglages passent dans le menu « Plus ». « Nouvelle ligne » aussi en bas du bloc intégré.
+
+### Sécurité
+- Effacer le commentaire d'autrui, ou renommer et supprimer son modèle de page, exige désormais la portée `admin` en plus du rôle pour un jeton d'API.
+- Un jeton en lecture seule ne modifie plus le suivi ni les favoris.
+- Dépendances à jour : `minimatch`, `ws`, `cross-spawn` (outil de développement).
 
 ## [3.21.1] - 2026-12-01
 
