@@ -164,8 +164,10 @@ const linksIn = (a: { parentRowId?: string | null; blockedBy?: string[] }) => ({
   ...(a.parentRowId !== undefined ? { parentId: a.parentRowId } : {}), ...(a.blockedBy !== undefined ? { blockedBy: a.blockedBy } : {}),
 });
 
-function checkSubitems(b: BaseDoc, parentRowId: string | null | undefined) {
-  if (parentRowId && !(b.settings as { subitems?: boolean } | undefined)?.subitems) throw new Error('Les sous-éléments ne sont pas activés sur cette base (update_base_settings)');
+function checkLinks(b: BaseDoc, a: { parentRowId?: string | null; blockedBy?: string[] }) {
+  const s = b.settings as { subitems?: boolean; dependencies?: boolean } | undefined;
+  if (a.parentRowId && !s?.subitems) throw new Error('Les sous-éléments ne sont pas activés sur cette base (update_base_settings)');
+  if (a.blockedBy?.length && !s?.dependencies) throw new Error('Les dépendances ne sont pas activées sur cette base (update_base_settings)');
 }
 
 const textOf = (v: unknown): string => {
@@ -547,7 +549,7 @@ const TOOLS: Tool[] = [
     schema: z.object({ id: idSchema, values: cellValues.default({}), templateId: idSchema.optional().describe('Modèle de ligne de la même base'), ...rowLinks }),
     run: async (a: { id: string; values: Record<string, unknown>; templateId?: string; parentRowId?: string | null; blockedBy?: string[] }, call) => {
       const b = await readBase(call, a.id);
-      checkSubitems(b, a.parentRowId);
+      checkLinks(b, a);
       const row = JSON.parse(ok(await call('POST', `/api/v3/bases/${a.id}/rows`, { values: valuesIn(b.properties, a.values), ...(a.templateId ? { templateId: a.templateId } : {}), ...linksIn(a) }))) as BaseRow;
       return JSON.stringify(rowOut(b.properties, row));
     },
@@ -584,7 +586,7 @@ const TOOLS: Tool[] = [
     run: async (a: { parentRowId?: string | null; blockedBy?: string[]; id: string; rowId: string; values?: Record<string, unknown>; content?: string; mode: 'append' | 'replace'; expectedVersion?: number | null }, call) => {
       const b = await readBase(call, a.id);
       if (!b.rows.some((r) => r.id === a.rowId)) throw new Error('Ligne introuvable dans cette base');
-      checkSubitems(b, a.parentRowId);
+      checkLinks(b, a);
       // Contenu : version vérifiée et Markdown converti AVANT toute écriture, pour ne rien modifier à moitié sur un refus.
       let page: { id: string; version: number; content: { content?: unknown[] } } | null = null;
       let added: unknown[] = [];

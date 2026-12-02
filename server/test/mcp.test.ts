@@ -304,6 +304,9 @@ describe('serveur MCP : bases', () => {
     expect(failed(await tool(reader, 'update_row', { id: base, rowId: b, parentRowId: null }))).toBe(true);
     await tool(admin, 'update_row', { id: base, rowId: b, parentRowId: null });
     expect(await children('root')).toContain(b);
+    expect(failed(await tool(admin, 'update_row', { id: base, rowId: b, blockedBy: [a] }))).toBe(true); // dépendances désactivées
+    await tool(admin, 'update_base_settings', { id: base, dependencies: true });
+    expect(failed(await tool(admin, 'update_row', { id: base, rowId: b, blockedBy: [a] }))).toBe(false);
   });
 
   it('liste, interroge (filtre, tri) et modifie des lignes par noms de colonnes et libellés d’options', async () => {
