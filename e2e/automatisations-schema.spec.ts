@@ -227,6 +227,13 @@ test('schéma : lecteur sans droit, et action vers une base illisible masquée',
   await rp.goto(`/p/${b.id}`);
   await expect(rp.getByRole('button', { name: 'Nouvelle ligne' })).toHaveCount(0);
   await expect(rp.getByRole('button', { name: 'Automatisations' })).toHaveCount(0);
+  // L'entrée vit désormais dans le menu « Plus d’actions » : s'il est proposé au lecteur, elle n'y figure pas.
+  const plus = rp.getByRole('button', { name: 'Plus d’actions' });
+  if (await plus.count()) {
+    await plus.click();
+    await expect(rp.getByRole('menuitem', { name: /Automatisations/ })).toHaveCount(0);
+    await rp.keyboard.press('Escape');
+  }
   expect((await reader.request.get(`/api/v3/bases/${b.id}/automations`)).status()).toBe(403);
   await reader.close();
 

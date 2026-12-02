@@ -88,6 +88,13 @@ test('lecture seule d’une base : bandeau, titre en lecture seule, ni « Nouvel
   await expect(rp.getByRole('textbox', { name: 'Titre de la base' })).not.toBeEditable();
   await expect(rp.getByRole('button', { name: 'Nouvelle ligne' })).toHaveCount(0);
   await expect(rp.getByRole('button', { name: 'Automatisations' })).toHaveCount(0);
+  // L'entrée vit désormais dans le menu « Plus d’actions » : s'il est proposé au lecteur, elle n'y figure pas.
+  const plus = rp.getByRole('button', { name: 'Plus d’actions' });
+  if (await plus.count()) {
+    await plus.click();
+    await expect(rp.getByRole('menuitem', { name: /Automatisations/ })).toHaveCount(0);
+    await rp.keyboard.press('Escape');
+  }
   // La zone du tableau se fait défiler au clavier (rien d'autre n'y est focalisable pour un lecteur).
   await expect(rp.getByRole('region', { name: /Lignes de la base/ })).toHaveAttribute('tabindex', '0');
   await reader.close();
