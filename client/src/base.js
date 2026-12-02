@@ -22,6 +22,9 @@ import * as A from './actions.js';
 import { pageIn, slideIn } from './motion.js';
 import { MAX_CARD_FIELDS, boardEl, cardFieldsPopover, groupSelect } from './board.js';
 
+/** Type propre à l'application pour le glisser d'une ligne du tableau (un texte glissé d'ailleurs n'est jamais pris pour une ligne). */
+const ROW_TYPE = 'application/x-notabene-row';
+
 const main = () => document.getElementById('main');
 const PAGE_SIZE = 300;
 // Bloc intégré à une page : moins de lignes (et de cartes par colonne) d'un coup, « Afficher plus » ensuite.
@@ -253,6 +256,14 @@ export function mountBase(el, { baseId, viewId = null, embedded = false, crumbsE
       const res = await api.patch(`/bases/${id}/rows/${row.id}`, body);
       const merge = (r) => { const i = data.rows.findIndex((x) => x.id === r?.id); if (i >= 0) data.rows[i] = r; };
       merge(res?.row ?? res);
+      // Ordre manuel : la ligne prend sa place localement (le serveur a renuméroté les positions dans le même ordre).
+      if (body.after !== undefined) {
+        const from = data.rows.findIndex((x) => x.id === row.id);
+        if (from >= 0) {
+          const [moved] = data.rows.splice(from, 1);
+          data.rows.splice(body.after === null ? 0 : data.rows.findIndex((x) => x.id === body.after) + 1, 0, moved);
+        }
+      }
       const shifted = Array.isArray(res?.shifted) ? res.shifted : [];
       shifted.forEach(merge);
       if (shifted.length) announce(`${plural(shifted.length, 'ligne décalée', 'lignes décalées')} par les dépendances`);
@@ -269,6 +280,38 @@ export function mountBase(el, { baseId, viewId = null, embedded = false, crumbsE
     return true;
   }
   const commit = (row, p, value) => patchRow(row, { values: { [p.id]: value } });
+  /** Ordre manuel possible : écriture permise et vue sans tri (un tri imposerait son propre ordre). */
+  const canReorder = () => canWrite() && !config().sort.length;
+  /**
+   * Ordre manuel : `after` à envoyer pour placer `row` juste avant (`before`) ou juste après `target`, dans l'ordre de la base.
+   * undefined si la ligne est déjà à cette place.
+   */
+  function afterFor(row, target, before) {
+    const list = data.rows.filter((r) => r.id !== row.id);
+    const i = list.findIndex((r) => r.id === target.id);
+    if (i < 0) return undefined;
+    const after = before ? (i > 0 ? list[i - 1].id : null) : target.id;
+    const cur = data.rows.findIndex((r) => r.id === row.id);
+    return after === (cur > 0 ? data.rows[cur - 1].id : null) ? undefined : after;
+  }
+  /** Déplace `row` avant ou après `target` (et change ses cellules `values` dans la même requête, s'il y en a). */
+  function reorder(row, target, before, values = null) {
+    const after = target ? afterFor(row, target, before) : undefined;
+    if (after === undefined && !values) return;
+    if (after !== undefined) announce(`« ${titleOf(row)} » placé ${before ? 'avant' : 'après'} « ${titleOf(target)} »`);
+    patchRow(row, { ...(values ? { values } : {}), ...(after !== undefined ? { after } : {}) });
+  }
+  /** Lignes sœurs visibles (même parent) d'une ligne, dans l'ordre affiché. */
+  const siblingsOf = (row) => visibleRows().filter((r) => (r.parentId ?? null) === (row.parentId ?? null) || !data.settings?.subitems);
+  /** « Monter » / « Descendre » au clavier : échange avec la ligne sœur voisine. */
+  function stepRow(row, dir) {
+    const sib = siblingsOf(row);
+    const i = sib.findIndex((r) => r.id === row.id);
+    const target = sib[i + dir];
+    if (!target) return;
+    pendingFocus = { rowId: row.id, more: true };
+    reorder(row, target, dir < 0);
+  }
 
   // ---- Page de contenu d'une ligne : créée à la demande par qui peut écrire, seulement lue sinon ----
   const opening = new Set(); // lignes en cours d'ouverture, pour ignorer un double clic
@@ -896,6 +939,18 @@ export function mountBase(el, { baseId, viewId = null, embedded = false, crumbsE
     q.focus();
   }
 
+  /** Entrées « Monter » / « Descendre » d'un menu de ligne (absentes si la vue est triée). */
+  function moveItems(row) {
+    if (!canReorder()) return [];
+    const sib = siblingsOf(row);
+    const i = sib.findIndex((r) => r.id === row.id);
+    return [
+      { label: 'Monter', disabled: i <= 0, onClick: () => stepRow(row, -1) },
+      { label: 'Descendre', disabled: i < 0 || i >= sib.length - 1, onClick: () => stepRow(row, 1) },
+      { sep: true },
+    ];
+  }
+
   function rowMenu(anchor, row) {
     const subitems = !!data.settings?.subitems;
     openMenu(anchor, [
@@ -903,6 +958,7 @@ export function mountBase(el, { baseId, viewId = null, embedded = false, crumbsE
       subitems && { label: 'Placer sous un autre élément', icon: 'move', onClick: () => chooseParent(anchor, row) },
       subitems && row.parentId && { label: 'Remonter au premier niveau', icon: 'chevrons', onClick: () => patchRow(row, { parentId: null }) },
       subitems && { sep: true },
+      ...moveItems(row),
       { label: 'Enregistrer comme modèle', icon: 'copy', disabled: templates().length >= templateCap(), onClick: () => saveAsTemplate(row) },
       { sep: true },
       { label: 'Supprimer la ligne', icon: 'trash', danger: true, onClick: () => removeRow(row) },
@@ -1305,11 +1361,61 @@ export function mountBase(el, { baseId, viewId = null, embedded = false, crumbsE
     return handle;
   }
 
+  // ---- Ordre manuel des lignes du tableau : poignée à glisser (souris) ; au clavier, « Monter » / « Descendre » du menu de ligne ----
+  /** Poignée de glisser d'une ligne : décorative pour les lecteurs d'écran (le clavier passe par le menu de la ligne). */
+  function rowHandle(row) {
+    const el = h('span', { class: 'bt-row-drag', draggable: 'true', title: 'Glisser pour déplacer la ligne', 'aria-hidden': 'true' }, icon('grip', 14));
+    el.addEventListener('dragstart', (e) => {
+      e.dataTransfer.setData(ROW_TYPE, JSON.stringify({ baseId: id, rowId: row.id }));
+      e.dataTransfer.effectAllowed = 'move';
+      el.closest('tr')?.classList.add('dragging');
+    });
+    el.addEventListener('dragend', () => el.closest('tr')?.classList.remove('dragging'));
+    return el;
+  }
+  /** Dépôt d'une ligne : indicateur au-dessus ou au-dessous de la ligne survolée (seulement une ligne sœur, même parent). */
+  function rowDropZone(tbody) {
+    let mark = null;
+    const clear = () => { mark?.classList.remove('bt-drop-before', 'bt-drop-after'); mark = null; };
+    const spot = (e) => {
+      const tr = /** @type {HTMLElement | null} */ (/** @type {HTMLElement} */ (e.target).closest?.('tr[data-row]'));
+      const target = tr && rowById(tr.dataset.row);
+      if (!tr || !target) return null;
+      const r = tr.getBoundingClientRect();
+      return { tr, target, before: e.clientY < r.top + r.height / 2 };
+    };
+    tbody.addEventListener('dragover', (e) => {
+      if (!e.dataTransfer.types.includes(ROW_TYPE)) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+      const s = spot(e);
+      clear();
+      if (!s) return;
+      mark = s.tr;
+      mark.classList.add(s.before ? 'bt-drop-before' : 'bt-drop-after');
+    });
+    tbody.addEventListener('dragleave', (e) => { if (!tbody.contains(/** @type {Node | null} */ (e.relatedTarget))) clear(); });
+    tbody.addEventListener('drop', (e) => {
+      clear();
+      if (!e.dataTransfer.types.includes(ROW_TYPE)) return;
+      e.preventDefault();
+      let drag = null;
+      try { drag = JSON.parse(e.dataTransfer.getData(ROW_TYPE)); } catch { /* donnée étrangère */ }
+      const row = drag?.baseId === id ? rowById(drag.rowId) : null;
+      const s = spot(e);
+      if (!row || !s || s.target.id === row.id) return;
+      // Sous-éléments : l'ordre ne change qu'entre lignes sœurs, jamais le parent.
+      if (data.settings?.subitems && (s.target.parentId ?? null) !== (row.parentId ?? null)) { toast('Déposez la ligne parmi ses lignes sœurs (même parent)'); return; }
+      reorder(row, s.target, s.before);
+    });
+  }
+
   // ---- Rendu ----
   /** Kanban (voir board.js) avec l'état et les actions de cette vue. */
   const board = (c, rows) => boardEl({
     baseId: id, data, rows, config: c, canWrite: canWrite(), laneShown, pageSize,
-    display, openBtn, editCell, commit, announce, rowButtons, runButton, removeRow, addRow,
+    display, openBtn, editCell, commit, announce, canReorder: canReorder(), reorder,
+    focusMore: (rowId) => { pendingFocus = { rowId, more: true }; }, rowButtons, runButton, removeRow, addRow,
     focusCard: (rowId) => { pendingFocus = { rowId, card: true }; },
     focusLane: (key) => { pendingFocus = { lane: key }; },
     saveOptions, setConfig,
@@ -1367,14 +1473,17 @@ export function mountBase(el, { baseId, viewId = null, embedded = false, crumbsE
       ];
     };
     const shownRows = lines.slice(0, shown);
+    const reorderOn = canReorder();
     const tbody = h('tbody', null, shownRows.map((l) => h('tr', { 'data-row': l.row.id },
       cols.map((p, i) => colLayout(i === 0 ? withOpen(cellEl(l.row, p, treePrefix(l)), l.row) : cellEl(l.row, p), p, c)),
       deps && blockedCell(l.row),
       rowButtons().length > 0 && h('td', { class: 'bt-cell bt-t-buttons' }, buttonsEl(l.row)),
-      canWrite() && h('td', { class: 'bt-cell bt-row-more' }, h('button', {
-        class: 'icon-btn', 'aria-label': `Actions de la ligne ${titleOf(l.row)}`, title: subitems ? 'Sous-éléments, modèle' : 'Enregistrer comme modèle', onClick: (e) => rowMenu(e.currentTarget, l.row),
+      canWrite() && h('td', { class: 'bt-cell bt-row-more' }, reorderOn && rowHandle(l.row), h('button', {
+        class: 'icon-btn bt-row-menu-btn', 'aria-label': `Actions de la ligne ${titleOf(l.row)}`, title: subitems ? 'Sous-éléments, modèle' : 'Enregistrer comme modèle', onClick: (e) => rowMenu(e.currentTarget, l.row),
       }, icon('more', 14))),
       canWrite() && h('td', { class: 'bt-cell bt-row-actions' }, h('button', { class: 'icon-btn', 'aria-label': 'Supprimer la ligne', title: 'Supprimer la ligne', onClick: () => removeRow(l.row) }, icon('trash', 14))))));
+
+    if (reorderOn) rowDropZone(tbody);
 
     // Bloc intégré : calendrier, chronologie et graphique en lecture seule (réglages gardés en mémoire, pas d'écriture).
     const viewWrite = canWrite() && !embedded;
@@ -1498,6 +1607,11 @@ export function mountBase(el, { baseId, viewId = null, embedded = false, crumbsE
       const card = body.querySelector(`li[data-row="${pendingFocus.rowId}"]`);
       pendingFocus = null;
       /** @type {HTMLElement | null} */ (card?.querySelector('.bt-card-name') ?? card?.querySelector('.bt-card-menu'))?.focus();
+    } else if (pendingFocus?.more && !editing) {
+      // Après « Monter » / « Descendre » : retour sur le bouton d'actions de la ligne ou de la carte déplacée.
+      const sel = `tr[data-row="${CSS.escape(pendingFocus.rowId)}"] .bt-row-menu-btn, li[data-row="${CSS.escape(pendingFocus.rowId)}"] .bt-card-menu`;
+      pendingFocus = null;
+      /** @type {HTMLElement | null} */ (body.querySelector(sel))?.focus();
     } else if (pendingFocus?.lane !== undefined && !editing) {
       // Kanban : menu de la colonne concernée, sinon « Ajouter un statut ».
       const key = pendingFocus.lane;

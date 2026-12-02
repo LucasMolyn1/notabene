@@ -1480,6 +1480,12 @@ tr:hover .bt-row-actions, .bt-row-actions:focus-within { opacity: 1; }
 .bt-card { position: relative; background: var(--elevated); border: 1px solid var(--border-strong); border-radius: 8px; padding: 8px 34px 8px 10px; display: grid; gap: 4px; box-shadow: var(--shadow-sm); }
 .bt-card[draggable='true'] { cursor: grab; }
 .bt-card.dragging { opacity: 0.5; }
+/* Ordre manuel : trait d'insertion au-dessus ou au-dessous de la carte ou de la ligne survolée. */
+.bt-card.bt-drop-before { box-shadow: 0 -3px 0 0 var(--accent), var(--shadow-sm); }
+.bt-card.bt-drop-after { box-shadow: 0 3px 0 0 var(--accent), var(--shadow-sm); }
+tr.bt-drop-before > td { box-shadow: inset 0 3px 0 0 var(--accent); }
+tr.bt-drop-after > td { box-shadow: inset 0 -3px 0 0 var(--accent); }
+tr.dragging { opacity: 0.5; }
 .bt-card-title { font-weight: 600; overflow-wrap: anywhere; }
 .bt-card-name { text-align: left; color: var(--text); border-radius: 4px; padding: 0; }
 .bt-card-name:hover { background: var(--hover); }
@@ -1508,6 +1514,9 @@ td.bt-cell:has(.bt-tree) { padding: 0; }
 .bt-toggle-space, .tl-toggle-space { width: 24px; flex: none; }
 .bt-toggle[aria-expanded='true'] svg, .tl-toggle[aria-expanded='true'] svg { transform: rotate(90deg); }
 .bt-row-more { width: 44px; text-align: center; }
+.bt-row-more { white-space: nowrap; }
+.bt-row-drag { display: inline-flex; align-items: center; vertical-align: middle; cursor: grab; color: var(--text-3); padding: 2px; }
+.bt-row-drag:active { cursor: grabbing; }
 
 /* Page de contenu d'une ligne : bouton « Ouvrir » (première cellule, carte, fiche) */
 td.bt-cell.bt-has-open { padding: 0; }
