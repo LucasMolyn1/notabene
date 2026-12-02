@@ -776,6 +776,85 @@ const TOOLS: Tool[] = [
     schema: z.object({ id: idSchema, commentId: idSchema, resolved: z.boolean().default(true) }),
     run: async (a: { id: string; commentId: string; resolved: boolean }, call) =>
       ok(await call('PATCH', `/api/v3/pages/${a.id}/comments/${a.commentId}`, { resolved: a.resolved })),
+  },
+  {
+    name: 'edit_comment', scope: 'write', readOnly: false, destructive: true, idempotent: true,
+    description: 'Modifie le texte d’un de vos commentaires (identifiant : list_comments). Nécessite la portée write.',
+    schema: z.object({ id: idSchema, commentId: idSchema, body: z.string().trim().min(1).max(5000) }),
+    run: async (a: { id: string; commentId: string; body: string }, call) => ok(await call('PATCH', `/api/v3/pages/${a.id}/comments/${a.commentId}`, { body: a.body })),
+  },
+  {
+    name: 'delete_comment', scope: 'write', readOnly: false, destructive: true,
+    description: 'Efface définitivement un commentaire : le vôtre, ou celui d’un autre si vous êtes administrateur. Nécessite la portée write.',
+    schema: z.object({ id: idSchema, commentId: idSchema }),
+    run: async (a: { id: string; commentId: string }, call) => { ok(await call('DELETE', `/api/v3/pages/${a.id}/comments/${a.commentId}`)); return JSON.stringify({ deleted: a.commentId }); },
+  },
+  // ---------- Pages : permissions (lecture seule), vérification et accusé de lecture (jamais d'attestation), suivi, favoris ----------
+  {
+    name: 'get_page_permissions', scope: 'read', readOnly: true,
+    description: 'Indique si une page est restreinte, d’où elle l’hérite et votre droit ; avec un jeton administrateur (portée admin), la liste des personnes et groupes. Les modifier se fait dans l’interface.',
+    schema: z.object({ id: idSchema }),
+    run: async (a: { id: string }, call) => {
+      const p = JSON.parse(ok(await call('GET', `/api/v3/pages/${a.id}/permissions`))) as { entries?: Record<string, unknown>[] };
+      // Les adresses e-mail ne sortent pas vers le modèle.
+      return JSON.stringify(p.entries ? { ...p, entries: p.entries.map(({ email: _email, ...e }) => e) } : p);
+    },
+  },
+  {
+    name: 'get_verification', scope: 'read', readOnly: true,
+    description: 'Statut de vérification d’une page : état, vérificateurs, échéance, modifiée depuis. Marquer une page vérifiée se fait dans l’interface.',
+    schema: z.object({ id: idSchema }),
+    run: async (a: { id: string }, call) => ok(await call('GET', `/api/v3/pages/${a.id}/verification`)),
+  },
+  {
+    name: 'set_verification', scope: 'write', readOnly: false, destructive: true, idempotent: true, openWorld: true,
+    description: 'Demande la vérification d’une page : vérificateurs (identifiants de comptes qui lisent la page, liste complète, voir list_space_members) et intervalle en jours (null : sans échéance). Les personnes peuvent être prévenues. Nécessite la portée write.',
+    schema: z.object({ id: idSchema, verifierIds: z.array(idSchema).min(1).max(20), intervalDays: z.number().int().min(1).max(3650).nullable() }),
+    run: async (a: { id: string; verifierIds: string[]; intervalDays: number | null }, call) => ok(await call('PUT', `/api/v3/pages/${a.id}/verification`, { verifierIds: a.verifierIds, intervalDays: a.intervalDays })),
+  },
+  {
+    name: 'remove_verification', scope: 'write', readOnly: false, destructive: true, idempotent: true,
+    description: 'Retire la vérification d’une page (vérificateurs et échéance). Nécessite la portée write.',
+    schema: z.object({ id: idSchema }),
+    run: async (a: { id: string }, call) => { ok(await call('DELETE', `/api/v3/pages/${a.id}/verification`)); return JSON.stringify({ id: a.id, removed: true }); },
+  },
+  {
+    name: 'get_read_receipt', scope: 'read', readOnly: true,
+    description: 'Accusé de lecture d’une page : demandé ou non, le vôtre, et les lecteurs qui ont confirmé si vous avez le droit de les voir (cursor pour la suite). Confirmer « J’ai lu » se fait dans l’interface.',
+    schema: z.object({ id: idSchema, cursor: z.string().max(300).optional() }),
+    run: async (a: { id: string; cursor?: string }, call) => {
+      const state = JSON.parse(ok(await call('GET', `/api/v3/pages/${a.id}/read-receipt`))) as { requested: boolean; canSeeReaders: boolean };
+      if (!state.requested || !state.canSeeReaders) return JSON.stringify(state);
+      const readers = JSON.parse(ok(await call('GET', `/api/v3/pages/${a.id}/read-receipt/readers${a.cursor ? `?cursor=${encodeURIComponent(a.cursor)}` : ''}`))) as { items: Record<string, unknown>[]; nextCursor: string | null };
+      return JSON.stringify({ ...state, readers: readers.items.map(({ email: _email, ...r }) => r), nextCursor: readers.nextCursor });
+    },
+  },
+  {
+    name: 'request_read_receipt', scope: 'write', readOnly: false, idempotent: true, openWorld: true,
+    description: 'Demande un accusé de lecture sur une page : ses lecteurs sont invités à confirmer. Nécessite la portée write.',
+    schema: z.object({ id: idSchema }),
+    run: async (a: { id: string }, call) => ok(await call('PUT', `/api/v3/pages/${a.id}/read-receipt`)),
+  },
+  {
+    name: 'remove_read_receipt', scope: 'write', readOnly: false, destructive: true, idempotent: true,
+    description: 'Retire la demande d’accusé de lecture et EFFACE définitivement tous les accusés reçus. Réservé au demandeur, à l’auteur de la page et aux administrateurs. Nécessite la portée write.',
+    schema: z.object({ id: idSchema }),
+    run: async (a: { id: string }, call) => ok(await call('DELETE', `/api/v3/pages/${a.id}/read-receipt`)),
+  },
+  {
+    name: 'watch_page', scope: 'write', readOnly: false, idempotent: true,
+    description: 'Suit une page (notifications de ses changements) ou cesse de la suivre (watching false). Nécessite la portée write.',
+    schema: z.object({ id: idSchema, watching: z.boolean().default(true) }),
+    run: async (a: { id: string; watching: boolean }, call) => ok(await call(a.watching ? 'PUT' : 'DELETE', `/api/v3/pages/${a.id}/watch`)),
+  },
+  {
+    name: 'favorite_page', scope: 'write', readOnly: false, idempotent: true,
+    description: 'Ajoute une page à vos favoris, ou l’en retire (favorite false). Nécessite la portée write.',
+    schema: z.object({ id: idSchema, favorite: z.boolean().default(true) }),
+    run: async (a: { id: string; favorite: boolean }, call) => {
+      ok(await call(a.favorite ? 'PUT' : 'DELETE', `/api/v3/pages/${a.id}/favorite`));
+      return JSON.stringify({ id: a.id, favorite: a.favorite });
+    },
   },  // ---------- Parité avec l'ancien connecteur Python : espaces, copie, versions, modèles, corbeille, liens entrants, IA ----------
   {
     name: 'create_space', scope: 'admin', readOnly: false,
