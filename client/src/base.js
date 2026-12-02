@@ -1,7 +1,7 @@
 // Base (tableau) : colonnes typées, lignes modifiables sur place, vues (tri, filtres, colonnes masquées), export CSV.
 // Les droits viennent du serveur (`canWrite`) ; ici on ne fait qu'afficher et envoyer. Aucune valeur n'est insérée comme HTML.
 import { api } from './api.js';
-import { h, debounce } from './util.js';
+import { h, debounce, uid } from './util.js';
 import { icon } from './icons.js';
 import { store } from './store.js';
 import { session } from './session.js';
@@ -19,11 +19,13 @@ import { openAutomations, runMessage } from './automations.js';
 import { openForms } from './forms.js';
 import { readOnlyNotice } from './read-only.js';
 import * as A from './actions.js';
-import { pageIn } from './motion.js';
+import { pageIn, slideIn } from './motion.js';
+import { MAX_CARD_FIELDS, boardEl, cardFieldsPopover, groupSelect } from './board.js';
 
 const main = () => document.getElementById('main');
 const PAGE_SIZE = 300;
-const CARD_TYPE = 'application/x-notabene-card';
+// Bloc intégré à une page : moins de lignes (et de cartes par colonne) d'un coup, « Afficher plus » ensuite.
+const EMBED_PAGE = 25;
 
 export const TYPE_LABELS = {
   text: 'Texte', number: 'Nombre', date: 'Date', select: 'Sélection', multi_select: 'Multi-sélection',
@@ -42,10 +44,29 @@ const COLORS = { gray: 'Gris', red: 'Rouge', orange: 'Orange', yellow: 'Jaune', 
 const put = (el, ...parts) => el.replaceChildren(...parts.flat(Infinity).filter(Boolean));
 
 export async function showBase(initial) {
-  const id = initial.id;
+  const crumbsEl = h('nav', { class: 'crumbs', 'aria-label': 'Fil d’Ariane' });
+  const wrap = h('div', { class: 'page-wrap bt-wrap' });
+  main().replaceChildren(topbar(crumbsEl, []), h('div', { class: 'scroller' }, wrap));
+  document.title = `${initial.title || 'Base'} · BeNote`;
+  const mounted = mountBase(wrap, { baseId: initial.id, crumbsEl });
+  setView({ kind: 'base', id: initial.id, destroy: mounted.destroy, onStore: mounted.onStore });
+  await mounted.ready;
+}
+
+/**
+ * Rend une base (onglets des vues, barre d'outils, tableau, Kanban, calendrier, chronologie, graphique) dans `el`.
+ * `embedded` : bloc intégré à une page (barre d'outils réduite, onglets en état local, calendrier, chronologie et graphique en lecture
+ * seule, ligne ouverte dans un panneau latéral). Les droits restent ceux de la base (`canWrite` du serveur).
+ * @param {HTMLElement} el
+ * @param {{ baseId: string, viewId?: string | null, embedded?: boolean, crumbsEl?: HTMLElement | null, firstLoad?: (() => Promise<any>) | null }} o
+ * @returns {{ destroy: () => void, onStore: () => void, ready: Promise<void> }}
+ */
+export function mountBase(el, { baseId, viewId = null, embedded = false, crumbsEl = null, firstLoad = null }) {
+  const id = baseId;
+  const pageSize = embedded ? EMBED_PAGE : PAGE_SIZE;
   let data = null;
-  let activeView = null;
-  let shown = PAGE_SIZE;
+  let activeView = viewId;
+  let shown = pageSize;
   let editing = false;
   const laneShown = new Map(); // cartes affichées par colonne (Kanban)
   let pendingFocus = null; // cellule à refocaliser après le rendu qui suit une saisie
@@ -57,14 +78,12 @@ export async function showBase(initial) {
   const tree = { collapsed: new Set(), tl: {}, cal: {} };
   const targets = new Map(); // bases liées par une relation, lues à la demande
 
-  const body = h('div', { class: 'bt-body' });
-  const crumbsEl = h('nav', { class: 'crumbs', 'aria-label': 'Fil d’Ariane' });
+  const body = h('div', { class: embedded ? 'bt-body bb-body' : 'bt-body' });
   // Annonce aux lecteurs d'écran (déplacement d'une carte) : la région vit hors du tableau, que chaque rendu reconstruit.
   const live = h('div', { class: 'sr-only', role: 'status', 'aria-live': 'polite' });
-  const announce = (text) => { live.textContent = ''; setTimeout(() => { live.textContent = text; }, 50); };
-  const root = h('div', { class: 'scroller' }, h('div', { class: 'page-wrap bt-wrap' }, body, live));
-  main().replaceChildren(topbar(crumbsEl, []), root);
-  document.title = `${initial.title || 'Base'} · BeNote`;
+  let announceTimer = null;
+  const announce = (text) => { live.textContent = ''; clearTimeout(announceTimer); announceTimer = setTimeout(() => { live.textContent = text; }, 50); };
+  el.append(body, live);
 
   const canWrite = () => !!data?.canWrite;
   const props = () => data.properties;
@@ -96,24 +115,31 @@ export async function showBase(initial) {
     }
     const group = c.groupBy && propById(c.groupBy);
     const board = c.type === 'kanban' && group && (group.type === 'select' || group.type === 'status');
-    return { type: board ? 'kanban' : 'table', ...(board ? { groupBy: c.groupBy } : {}), sort: c.sort.filter((x) => known(x.propertyId)), filters: c.filters.filter((x) => known(x.propertyId)), hidden: c.hidden.filter(known) };
+    const cards = board && Array.isArray(c.cardFields) ? { cardFields: c.cardFields.filter(known).slice(0, MAX_CARD_FIELDS) } : {};
+    return { type: board ? 'kanban' : 'table', ...(board ? { groupBy: c.groupBy } : {}), ...cards, sort: c.sort.filter((x) => known(x.propertyId)), filters: c.filters.filter((x) => known(x.propertyId)), hidden: c.hidden.filter(known) };
   };
   const fail = (err) => toast(err?.message || 'Une erreur est survenue', { kind: 'error' });
 
   async function load(silent = false) {
+    let next;
     try {
-      data = await api.get(`/bases/${id}`);
+      // Bloc intégré : le premier chargement peut venir d'un cache partagé par les blocs de la page (copie : chaque vue modifie ses données).
+      next = loadSeq === 0 && firstLoad ? structuredClone(await firstLoad()) : await api.get(`/bases/${id}`);
     } catch (err) {
-      if (!silent) { body.replaceChildren(h('div', { class: 'empty big' }, h('h2', null, 'Base introuvable'), h('p', { class: 'muted' }, err.status === 404 ? 'Elle a été supprimée, ou vous n’y avez pas accès.' : 'Impossible de la charger.'))); }
+      if (destroyed) return;
+      // Bloc intégré : neutre (ni titre ni cellule) ; pleine page : message explicite.
+      if (!silent && embedded) body.replaceChildren(h('div', { class: 'embed-card' }, h('p', { class: 'muted' }, 'Base introuvable, ou vous n’y avez pas accès.')));
+      else if (!silent) { body.replaceChildren(h('div', { class: 'empty big' }, h('h2', null, 'Base introuvable'), h('p', { class: 'muted' }, err.status === 404 ? 'Elle a été supprimée, ou vous n’y avez pas accès.' : 'Impossible de la charger.'))); }
       return;
     }
     if (destroyed) return;
+    data = next;
     loadSeq += 1;
     targets.clear();
     for (const [vid, cfg] of pendingConfigs) { const v = data.views.find((x) => x.id === vid); if (v) v.config = cfg; }
     if (!data.views.some((v) => v.id === activeView)) activeView = data.views[0]?.id ?? null;
     render();
-    if (loadSeq === 1) pageIn(body, { y: 0 }); // arrivée sur la base seulement, pas aux rechargements
+    if (loadSeq === 1 && !embedded) pageIn(body, { y: 0 }); // arrivée sur la base seulement, pas aux rechargements
   }
 
   const visibleRows = () => applyView(props(), data.rows, config());
@@ -152,6 +178,8 @@ export async function showBase(initial) {
     if (canWrite()) { view().config = next; pendingConfigs.set(view().id, next); saveConfig(view().id); } else localConfigs[view().id] = next;
     render();
   }
+  // Bloc intégré : calendrier, chronologie et graphique sont en lecture seule ; leurs réglages (période, échelle) restent en mémoire.
+  const setLocalConfig = (next) => { localConfigs[view().id] = next; render(); };
 
   // ---- Cellules ----
   const badge = (p, oid) => {
@@ -241,11 +269,52 @@ export async function showBase(initial) {
       else toast('Cette ligne n’a pas encore de page de contenu.');
     } catch (err) { fail(err); } finally { opening.delete(row.id); }
   }
-  /** Bouton « Ouvrir » d'une ligne (texte visible repris dans le libellé accessible). */
+  /** Bouton « Ouvrir » d'une ligne (texte visible repris dans le libellé accessible) ; dans un bloc intégré, ouvre le panneau latéral. */
   const openBtn = (row, cls = 'bt-open-row') => h('button', {
-    class: cls, type: 'button', 'aria-label': `Ouvrir la page de ${titleOf(row)}`, title: 'Ouvrir la page de contenu de la ligne',
-    onClick: (e) => { e.stopPropagation(); closePopover(); openRow(row); },
+    class: cls, type: 'button',
+    'aria-label': embedded ? `Ouvrir ${titleOf(row)} dans un panneau` : `Ouvrir la page de ${titleOf(row)}`,
+    title: embedded ? 'Ouvrir la ligne dans un panneau latéral' : 'Ouvrir la page de contenu de la ligne',
+    onClick: (e) => { e.stopPropagation(); closePopover(); if (embedded) openPanel(row, /** @type {HTMLElement} */ (e.currentTarget)); else openRow(row); },
   }, icon('file', 13), 'Ouvrir');
+
+  // ---- Panneau latéral d'une ligne (bloc intégré) : titre, propriétés modifiables, lien vers la page de contenu ----
+  /** @type {{ rowId: string, el: HTMLElement, content: HTMLElement, opener: HTMLElement | null } | null} */
+  let panel = null;
+  const panelTitleId = `bb-panel-${uid()}`;
+  function closePanel() {
+    if (!panel) return;
+    const { el: pEl, opener } = panel;
+    panel = null;
+    pEl.remove();
+    if (opener?.isConnected) opener.focus();
+  }
+  function openPanel(row, opener) {
+    if (panel?.rowId === row.id) { /** @type {HTMLElement | null} */ (panel.el.querySelector('.bb-panel-close'))?.focus(); return; }
+    const keepOpener = panel?.opener ?? null;
+    if (panel) { panel.el.remove(); panel = null; }
+    const content = h('div', { class: 'bb-panel-body' });
+    const pEl = h('aside', { class: 'bb-panel', role: 'dialog', 'aria-modal': 'false', 'aria-labelledby': panelTitleId }, content);
+    pEl.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !e.defaultPrevented && !editing) { e.preventDefault(); closePanel(); } });
+    document.body.append(pEl);
+    panel = { rowId: row.id, el: pEl, content, opener: opener ?? keepOpener };
+    paintPanel();
+    slideIn(pEl, { x: 24 });
+    /** @type {HTMLElement | null} */ (pEl.querySelector('.bb-panel-close'))?.focus();
+  }
+  function paintPanel() {
+    if (!panel) return;
+    const row = rowById(panel.rowId);
+    if (!row) { closePanel(); return; }
+    put(panel.content,
+      h('div', { class: 'bb-panel-head' },
+        h('h2', { class: 'bb-panel-title', id: panelTitleId }, titleOf(row)),
+        h('button', { class: 'icon-btn bb-panel-close', type: 'button', 'aria-label': 'Fermer le panneau', title: 'Fermer (Échap)', onClick: closePanel }, icon('x', 16))),
+      h('p', { class: 'muted bb-panel-base' }, `Ligne de ${store.page(id)?.title ?? data.page.title ?? 'la base'}`),
+      h('table', { class: 'bt-table bb-props', 'aria-label': `Propriétés de ${titleOf(row)}` }, h('tbody', null, props().map((p) => h('tr', { 'data-row': row.id },
+        h('th', { scope: 'row', class: 'bb-prop-name' }, p.name), cellEl(row, p))))),
+      buttonsEl(row),
+      h('div', { class: 'bb-panel-foot' }, h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onClick: () => openRow(row) }, icon('file', 14), 'Ouvrir en pleine page')));
+  }
 
   // ---- Boutons de ligne (automatisations) : visibles et utilisables par qui peut modifier la base, avec ses propres droits ----
   const rowButtons = () => (canWrite() && Array.isArray(data.buttons) ? data.buttons : []);
@@ -376,7 +445,7 @@ export async function showBase(initial) {
     if (!canWrite()) return;
     const v = row.values[p.id];
     editing = true;
-    pendingFocus = { rowId: row.id, propId: p.id };
+    pendingFocus = { rowId: row.id, propId: p.id, inPanel: !!panel?.el.contains(cell) };
     const done = () => { editing = false; render(); };
     switch (p.type) {
       case 'text': case 'number': case 'date': {
@@ -704,9 +773,14 @@ export async function showBase(initial) {
     const c = config();
     const sorted = c.sort.find((s) => s.propertyId === p.id);
     const sortBy = (dir) => setConfig({ ...c, sort: [{ propertyId: p.id, dir }, ...c.sort.filter((s) => s.propertyId !== p.id)].slice(0, 3) });
-    openMenu(anchor, [
+    const sorts = [
       { label: 'Trier de A à Z', icon: 'chevrons', checked: sorted?.dir === 'asc', onClick: () => sortBy('asc') },
       { label: 'Trier de Z à A', icon: 'chevrons', checked: sorted?.dir === 'desc', onClick: () => sortBy('desc') },
+    ];
+    // Bloc intégré : les colonnes se gèrent en pleine page, seul le tri est proposé ici.
+    if (embedded) { openMenu(anchor, sorts); return; }
+    openMenu(anchor, [
+      ...sorts,
       { label: 'Masquer la colonne', icon: 'eye', onClick: () => setConfig({ ...c, hidden: [...c.hidden, p.id] }) },
       canWrite() && { sep: true },
       canWrite() && { label: p.type === 'rollup' ? 'Renommer, modifier le calcul' : p.type === 'unique_id' ? 'Renommer, modifier le préfixe' : ['select', 'multi_select', 'status'].includes(p.type) ? 'Renommer, modifier les options' : p.type === 'formula' ? 'Renommer, modifier la formule' : 'Renommer', icon: 'pencil', onClick: () => openPropertyDialog(p) },
@@ -914,90 +988,6 @@ export async function showBase(initial) {
     sub.focus();
   }
 
-  // ---- Kanban : une colonne par option de la colonne de rangement, une carte par ligne ----
-  function boardEl(c, rows) {
-    const g = propById(c.groupBy);
-    const titleProp = props()[0];
-    const fields = props().filter((p) => p.id !== titleProp.id && p.id !== g.id && !c.hidden.includes(p.id)).slice(0, 3);
-    const lanes = [...g.options.map((o) => ({ id: o.id, label: o.name, color: o.color })), { id: null, label: 'Sans valeur', color: 'gray' }];
-    const move = (row, laneId) => {
-      if ((row.values[g.id] ?? null) === laneId) return;
-      pendingFocus = { rowId: row.id, card: true };
-      const name = textOf(titleProp, row.values[titleProp.id]) || 'Sans titre';
-      announce(`Carte « ${name} » déplacée vers ${lanes.find((l) => l.id === laneId)?.label ?? 'Sans valeur'}`);
-      commit(row, g, laneId);
-    };
-
-    const card = (row, lane) => {
-      const title = textOf(titleProp, row.values[titleProp.id]) || 'Sans titre';
-      const head = h('div', { class: 'bt-card-head' });
-      const titleEl = h('div', { class: 'bt-card-title' }, title);
-      const el = h('li', { class: 'bt-card', 'data-row': row.id, draggable: canWrite() ? 'true' : null }, head,
-        fields.map((p) => {
-          const shown = display(p, row.values[p.id]);
-          return shown && h('div', { class: 'bt-card-field' }, h('span', { class: 'muted' }, `${p.name} : `), shown);
-        }),
-        openBtn(row, 'bt-open-row bt-card-open'),
-        canWrite() && h('button', {
-          class: 'icon-btn bt-card-menu', 'aria-label': `Actions de la carte ${title}`, title: 'Déplacer ou supprimer',
-          onClick: (e) => openMenu(e.currentTarget, [
-            { heading: 'Déplacer vers' },
-            ...lanes.map((l) => ({ label: l.label, checked: l.id === lane.id, onClick: () => move(row, l.id) })),
-            rowButtons().length > 0 && { sep: true },
-            rowButtons().length > 0 && { heading: 'Boutons' },
-            ...rowButtons().map((b) => ({ label: b.label, icon: 'wand', onClick: () => runButton(b, row) })),
-            { sep: true },
-            { label: 'Supprimer la carte', icon: 'trash', danger: true, onClick: () => removeRow(row) },
-          ]),
-        }, icon('more', 15)));
-      // Le titre se modifie dans son propre conteneur ; pendant la saisie la carte n'est plus déplaçable (on peut alors cliquer et sélectionner dans le champ).
-      if (canWrite() && titleProp.type === 'text') {
-        head.append(h('button', { class: 'bt-card-name', 'aria-label': `${title} (modifier le titre)`, onClick: () => { el.removeAttribute('draggable'); editCell(head, row, titleProp); } }, titleEl));
-      } else head.append(titleEl);
-      if (canWrite()) {
-        // Type propre à cette application, avec la base : un texte glissé depuis ailleurs n'est jamais pris pour une carte.
-        el.addEventListener('dragstart', (e) => { e.dataTransfer.setData(CARD_TYPE, JSON.stringify({ baseId: id, rowId: row.id })); e.dataTransfer.effectAllowed = 'move'; el.classList.add('dragging'); });
-        el.addEventListener('dragend', () => el.classList.remove('dragging'));
-      }
-      return el;
-    };
-
-    return h('div', { class: 'bt-board', role: 'group', 'aria-label': `Kanban, rangé par ${g.name}` }, lanes.map((lane) => {
-      const inLane = rows.filter((r) => (r.values[g.id] ?? null) === lane.id);
-      if (lane.id === null && !inLane.length && canWrite() === false) return null;
-      const cap = laneShown.get(lane.id) ?? PAGE_SIZE;
-      const list = h('ul', { class: 'bt-lane-list', 'aria-label': `${lane.label}, ${inLane.length} carte${inLane.length > 1 ? 's' : ''}` }, inLane.slice(0, cap).map((r) => card(r, lane)));
-      const laneEl = h('section', { class: 'bt-lane', 'data-lane': lane.id ?? '' },
-        h('header', { class: 'bt-lane-head' }, h('span', { class: `bt-dot c-${lane.color}` }), h('strong', null, lane.label), h('span', { class: 'muted' }, String(inLane.length))),
-        list,
-        inLane.length > cap && h('button', { class: 'btn btn-ghost btn-sm', onClick: () => { laneShown.set(lane.id, cap + PAGE_SIZE); render(); } }, `Afficher ${Math.min(PAGE_SIZE, inLane.length - cap)} cartes de plus (${cap} sur ${inLane.length})`),
-        canWrite() && h('button', { class: 'btn btn-ghost btn-sm bt-lane-add', disabled: data.rows.length >= data.limits.rows, onClick: () => addRow(lane.id ? { [g.id]: lane.id } : {}) }, icon('plus', 14), `Nouvelle carte (${lane.label})`));
-      if (canWrite()) {
-        laneEl.addEventListener('dragover', (e) => { if (!e.dataTransfer.types.includes(CARD_TYPE)) return; e.preventDefault(); e.dataTransfer.dropEffect = 'move'; laneEl.classList.add('over'); });
-        laneEl.addEventListener('dragleave', (e) => { if (!laneEl.contains(e.relatedTarget)) laneEl.classList.remove('over'); });
-        laneEl.addEventListener('drop', (e) => {
-          laneEl.classList.remove('over');
-          if (!e.dataTransfer.types.includes(CARD_TYPE)) return;
-          e.preventDefault();
-          let drop = null;
-          try { drop = JSON.parse(e.dataTransfer.getData(CARD_TYPE)); } catch { /* donnée étrangère */ }
-          const row = drop?.baseId === id ? data.rows.find((r) => r.id === drop.rowId) : null;
-          if (row) move(row, lane.id);
-        });
-      }
-      return laneEl;
-    }).filter(Boolean));
-  }
-
-  /** Choix de la colonne de rangement d'un Kanban (Sélection ou Statut). */
-  function groupSelect(c) {
-    const choices = props().filter((p) => p.type === 'status' || p.type === 'select');
-    const sel = h('select', { class: 'input bt-group', 'aria-label': 'Ranger par' }, choices.map((p) => h('option', { value: p.id }, `Ranger par ${p.name}`)));
-    sel.value = c.groupBy;
-    sel.addEventListener('change', () => setConfig({ ...config(), groupBy: sel.value }));
-    return sel;
-  }
-
   // ---- Barre d'outils : vues, filtres, tri, colonnes ----
   function filterPopover(anchor) {
     const host = h('div', { class: 'bt-pop bt-filters' });
@@ -1086,9 +1076,10 @@ export async function showBase(initial) {
       const active = v.id === view().id;
       return h('button', {
         class: `bt-view${active ? ' active' : ''}`, role: 'tab', 'aria-selected': String(active),
-        onClick: (e) => { if (active && canWrite()) viewMenu(e.currentTarget, v); else { activeView = v.id; render(); } },
-      }, v.name, active && canWrite() && icon('chevron', 12));
-    })), canWrite() && data.views.length < 10 && h('button', {
+        // Bloc intégré : changer d'onglet est un état local (le document de la page n'est pas modifié).
+        onClick: (e) => { if (active && canWrite() && !embedded) viewMenu(e.currentTarget, v); else { activeView = v.id; shown = pageSize; render(); } },
+      }, v.name, active && canWrite() && !embedded && icon('chevron', 12));
+    })), canWrite() && !embedded && data.views.length < 10 && h('button', {
       class: 'icon-btn', 'aria-label': 'Nouvelle vue', title: 'Nouvelle vue',
       onClick: (e) => {
         const groupable = props().find((p) => p.type === 'status' || p.type === 'select');
@@ -1187,21 +1178,22 @@ export async function showBase(initial) {
   const download = (href) => { const a = h('a', { href, download: '', hidden: true }); document.body.append(a); a.click(); a.remove(); };
 
   // ---- Rendu ----
+  /** Kanban (voir board.js) avec l'état et les actions de cette vue. */
+  const board = (c, rows) => boardEl({
+    baseId: id, data, rows, config: c, canWrite: canWrite(), laneShown, pageSize,
+    display, openBtn, editCell, commit, announce, rowButtons, runButton, removeRow, addRow,
+    focusCard: (rowId) => { pendingFocus = { rowId, card: true }; },
+    rerender: () => render(),
+  });
+  const viewCtx = { properties: props, config, setConfig };
+
   function render() {
     if (destroyed || !data) return;
     const c = config();
     const cols = props().filter((p) => !c.hidden.includes(p.id));
     const rows = visibleRows();
     const page = data.page;
-    crumbsEl.replaceChildren(...crumbsFor({ ...page, ...(store.page(id) ?? {}) }));
-
-    // Lecteur : titre en lecture seule (lisible, non grisé, annoncé comme tel) et icône simple, cohérents avec le bandeau.
-    const titleEl = h('input', { class: 'bt-title', 'aria-label': 'Titre de la base', placeholder: 'Sans titre', maxlength: '300', readonly: !canWrite() });
-    titleEl.value = store.page(id)?.title ?? page.title;
-    if (canWrite()) titleEl.addEventListener('change', () => A.attempt(() => store.updatePage(id, { title: titleEl.value })).then(() => { document.title = `${titleEl.value || 'Base'} · BeNote`; }));
-    const iconBtn = canWrite()
-      ? h('button', { class: 'page-icon', title: 'Changer l’icône', onClick: (e) => A.pickIcon(e.currentTarget, id) }, pageIcon(store.page(id)?.icon || 'table', 26))
-      : h('span', { class: 'page-icon' }, pageIcon(store.page(id)?.icon || 'table', 26));
+    if (crumbsEl) crumbsEl.replaceChildren(...crumbsFor({ ...page, ...(store.page(id) ?? {}) }));
 
     const filtersOn = c.filters.length;
     const subitems = !!data.settings?.subitems;
@@ -1213,7 +1205,7 @@ export async function showBase(initial) {
           c.sort.some((s) => s.propertyId === p.id) && h('span', { class: 'bt-sort', 'aria-hidden': 'true' }, c.sort.find((s) => s.propertyId === p.id).dir === 'asc' ? '↑' : '↓')))),
       deps && h('th', { scope: 'col', class: 'bt-th bt-t-blocked' }, h('span', { class: 'bt-th-btn' }, h('span', { class: 'bt-th-name' }, 'Bloqué par'))),
       rowButtons().length > 0 && h('th', { scope: 'col', class: 'bt-th bt-t-buttons' }, h('span', { class: 'bt-th-btn' }, h('span', { class: 'bt-th-name' }, 'Boutons'))),
-      canWrite() && h('th', { scope: 'col', class: 'bt-th bt-add-col' }, h('button', {
+      canWrite() && !embedded && h('th', { scope: 'col', class: 'bt-th bt-add-col' }, h('button', {
         class: 'icon-btn', 'aria-label': 'Ajouter une colonne', title: 'Ajouter une colonne', disabled: props().length >= data.limits.properties,
         onClick: () => openPropertyDialog(null),
       }, icon('plus', 15))),
@@ -1245,75 +1237,125 @@ export async function showBase(initial) {
       }, icon('more', 14))),
       canWrite() && h('td', { class: 'bt-cell bt-row-actions' }, h('button', { class: 'icon-btn', 'aria-label': 'Supprimer la ligne', title: 'Supprimer la ligne', onClick: () => removeRow(l.row) }, icon('trash', 14))))));
 
-    const mainEl = c.type === 'kanban' ? boardEl(c, rows)
-      : c.type === 'timeline' ? timelineEl({ data, rows, config: c, canWrite: canWrite(), titleOf, state: tree, patchRow, setConfig, openSettings, announce, openRow: (row) => openBtn(row, 'btn btn-ghost btn-sm bt-pop-open'), rowButtons: (row, inPopover) => buttonsEl(row, inPopover ? 'tl-buttons' : '', inPopover ? closePopover : null) })
-        : c.type === 'calendar' ? calendarEl({ baseId: id, data, rows, config: c, canWrite: canWrite(), titleOf, state: tree, patchRow, addRow, removeRow, setConfig, announce, openRow: (row) => openBtn(row, 'btn btn-ghost btn-sm bt-pop-open'), rowButtons: (row) => buttonsEl(row, 'cal-buttons', closePopover) })
-        : c.type === 'chart' ? chartEl({ baseId: id, viewId: view().id, data, config: c, canWrite: canWrite(), state: tree, stamp: loadSeq, setConfig, whenSaved, announce })
-        : h('div', { class: 'bt-scroll' }, h('table', { class: 'bt-table', 'aria-label': 'Lignes de la base', 'aria-rowcount': String(lines.length + 1) }, head, tbody));
-    // Tableau et Kanban : cadre qui signale un débordement horizontal (ombre sur le bord concerné, voir watchOverflow).
-    const scrollEl = c.type === 'kanban' || c.type === 'table' ? mainEl : null;
-    // Lecteur : aucune cellule focalisable, la zone elle-même l'est pour défiler au clavier (flèches).
-    if (scrollEl && !canWrite()) {
-      scrollEl.tabIndex = 0;
-      if (c.type === 'table') { scrollEl.setAttribute('role', 'region'); scrollEl.setAttribute('aria-label', 'Lignes de la base, défilement possible'); }
-    }
-    const shownEl = scrollEl ? h('div', { class: 'bt-frame' }, scrollEl) : mainEl;
+    // Bloc intégré : calendrier, chronologie et graphique en lecture seule (réglages gardés en mémoire, pas d'écriture).
+    const viewWrite = canWrite() && !embedded;
+    const viewSet = embedded ? setLocalConfig : setConfig;
+    const tableName = embedded ? `Lignes de la base ${store.page(id)?.title ?? page.title ?? ''}`.trim() : 'Lignes de la base';
+    const mainEl = c.type === 'kanban' ? board(c, rows)
+      : c.type === 'timeline' ? timelineEl({ data, rows, config: c, canWrite: viewWrite, titleOf, state: tree, patchRow, setConfig: viewSet, openSettings: embedded ? () => {} : openSettings, announce, openRow: (row) => openBtn(row, 'btn btn-ghost btn-sm bt-pop-open'), rowButtons: (row, inPopover) => buttonsEl(row, inPopover ? 'tl-buttons' : '', inPopover ? closePopover : null) })
+        : c.type === 'calendar' ? calendarEl({ baseId: id, data, rows, config: c, canWrite: viewWrite, titleOf, state: tree, patchRow, addRow, removeRow, setConfig: viewSet, announce, openRow: (row) => openBtn(row, 'btn btn-ghost btn-sm bt-pop-open'), rowButtons: (row) => buttonsEl(row, 'cal-buttons', closePopover) })
+          : c.type === 'chart' ? chartEl({ baseId: id, viewId: view().id, data, config: c, canWrite: viewWrite, state: tree, stamp: loadSeq, setConfig: viewSet, whenSaved, announce })
+            : h('div', { class: 'bt-scroll' }, h('table', { class: 'bt-table', 'aria-label': tableName, 'aria-rowcount': String(lines.length + 1) }, head, tbody));
 
-    // Actions secondaires : boutons sur grand écran, menu « Plus » sur téléphone (mêmes actions, voir le CSS).
-    const tplCount = templates().length;
-    const secondary = [
-      (c.type !== 'chart' || canWrite()) && { label: `Filtrer${filtersOn ? ` (${filtersOn})` : ''}`, active: !!filtersOn, run: (a) => filterPopover(a) },
-      c.type !== 'chart' && { label: `Trier${c.sort.length ? ` (${c.sort.length})` : ''}`, active: !!c.sort.length, run: (a) => sortPopover(a) },
-      c.type !== 'timeline' && c.type !== 'calendar' && c.type !== 'chart' && { label: `Colonnes${c.hidden.length ? ` (${props().length - c.hidden.length}/${props().length})` : ''}`, active: !!c.hidden.length, run: (a) => columnsPopover(a) },
-      { label: 'CSV', menuLabel: 'Exporter en CSV', icon: 'download', href: `/api/v3/bases/${id}/export` },
-      canWrite() && { label: 'Automatisations', icon: 'wand', title: 'Automatisations et boutons de ligne', run: () => openAutomations({ baseId: id, title: store.page(id)?.title ?? data.page.title, properties: props(), onChange: () => load(true) }) },
-      canWrite() && { label: 'Formulaires', icon: 'file', title: 'Formulaires publics qui ajoutent des lignes', run: () => openForms({ baseId: id, title: store.page(id)?.title ?? data.page.title, properties: props() }) },
-      canWrite() && { label: 'Réglages', menuLabel: 'Réglages de la base', ariaLabel: 'Réglages de la base', icon: 'settings', title: 'Sous-éléments, dépendances, chronologie', run: () => openSettings() },
-    ].filter(Boolean);
-    const secondaryEl = (d) => (d.href
-      ? h('a', { class: 'btn btn-ghost btn-sm bt-sec', href: d.href, download: '' }, d.icon && icon(d.icon, 14), d.label)
-      : h('button', { class: `btn btn-ghost btn-sm bt-sec${d.active ? ' active' : ''}`, 'aria-label': d.ariaLabel ?? null, title: d.title ?? null, onClick: (e) => d.run(e.currentTarget) }, d.icon && icon(d.icon, 14), d.label));
-    const moreBtn = h('button', {
-      class: 'btn btn-ghost btn-sm bt-more', 'aria-label': 'Plus d’actions', 'aria-haspopup': 'menu',
-      onClick: () => openMenu(moreBtn, secondary.map((d) => ({
-        label: d.menuLabel ?? d.label, icon: d.icon ?? null, checked: d.active ? true : null,
-        onClick: () => { if (d.href) download(d.href); else d.run(moreBtn); },
-      }))),
-    }, icon('more', 14), 'Plus');
-    // « Nouvelle ligne » en haut aussi : avec beaucoup de lignes, celui du bas est loin. Mêmes conditions que celui du bas.
-    const canAddRow = canWrite() && c.type !== 'kanban' && c.type !== 'chart';
-    const topAdd = canAddRow && h('button', { class: 'btn btn-primary btn-sm bt-top-add', disabled: data.rows.length >= data.limits.rows, onClick: () => addRow() }, icon('plus', 14), 'Nouvelle ligne');
     // Le focus survit au rendu : élément repéré par une clé, ou barre de la chronologie.
     const active = document.activeElement;
     const inside = active && body.contains(active);
     const focusKey = inside ? active.closest('[data-focus-key]')?.getAttribute('data-focus-key') : null;
     if (inside && active.closest('.tl-lines')) tree.tl.refocus = true;
-    body.replaceChildren(...[
-      h('div', { class: 'bt-head' }, iconBtn, titleEl),
-      progressEl(),
-      !canWrite() && readOnlyNotice({ kind: 'base', lastEditor: store.page(id)?.updatedBy ?? page.updatedBy }),
-      h('div', { class: 'bt-toolbar' },
-        viewTabs(),
-        h('div', { class: 'bt-tools' },
-          c.type === 'kanban' && groupSelect(c),
-          secondary.map(secondaryEl),
-          secondary.length > 0 && moreBtn,
-          topAdd)),
-      shownEl,
-      rows.length === 0 && c.type !== 'chart' && h('p', { class: 'muted bt-empty' }, data.rows.length ? 'Aucune ligne ne correspond aux filtres.' : 'Aucune ligne pour le moment.'),
-      c.type === 'table' && lines.length > shown && h('button', { class: 'btn btn-ghost btn-sm', onClick: () => { shown += PAGE_SIZE; render(); } }, `Afficher ${Math.min(PAGE_SIZE, lines.length - shown)} lignes de plus (${shown} sur ${lines.length})`),
-      h('div', { class: 'bt-foot' },
-        canWrite() && c.type !== 'kanban' && c.type !== 'chart' && h('div', { class: 'bt-newrow', role: 'group', 'aria-label': 'Ajout de ligne' },
-          h('button', { class: 'btn btn-ghost btn-sm', disabled: data.rows.length >= data.limits.rows, onClick: () => addRow() }, icon('plus', 14), 'Nouvelle ligne'),
-          h('button', { class: 'btn btn-ghost btn-sm', 'aria-haspopup': 'menu', title: 'Nouvelle ligne depuis un modèle, gérer les modèles', onClick: (e) => templatesMenu(e.currentTarget) },
-            `Modèles de ligne${tplCount ? ` (${tplCount})` : ''}`, icon('chevron', 12))),
-        h('span', { class: 'muted' }, `${data.rows.length} ${data.rows.length > 1 ? 'lignes' : 'ligne'}${rows.length !== data.rows.length ? `, ${rows.length} affichées` : ''}`)),
-    ].filter(Boolean));
+    const tplCount = templates().length;
+    let scrollEl = null;
+    if (embedded) {
+      // ---- Bloc intégré : titre (lien vers la pleine page), onglets, Filtrer, Trier, Nouvelle ligne ; zone de hauteur bornée ----
+      const title = store.page(id)?.title ?? page.title ?? '';
+      const editableView = c.type === 'table' || c.type === 'kanban';
+      const viewEl = h('div', { class: 'bb-view' }, mainEl);
+      // Lecteur : aucune cellule focalisable, la zone elle-même l'est pour défiler au clavier (flèches).
+      if (!canWrite()) { viewEl.tabIndex = 0; viewEl.setAttribute('role', 'region'); viewEl.setAttribute('aria-label', `${title || 'Base'}, défilement possible`); }
+      const tools = [
+        editableView && h('button', { class: `btn btn-ghost btn-sm bt-sec${filtersOn ? ' active' : ''}`, onClick: (e) => filterPopover(e.currentTarget) }, `Filtrer${filtersOn ? ` (${filtersOn})` : ''}`),
+        editableView && h('button', { class: `btn btn-ghost btn-sm bt-sec${c.sort.length ? ' active' : ''}`, onClick: (e) => sortPopover(e.currentTarget) }, `Trier${c.sort.length ? ` (${c.sort.length})` : ''}`),
+        canWrite() && c.type === 'table' && h('button', { class: 'btn btn-primary btn-sm bt-top-add', disabled: data.rows.length >= data.limits.rows, onClick: () => addRow() }, icon('plus', 14), 'Nouvelle ligne'),
+      ].filter(Boolean);
+      body.replaceChildren(...[
+        h('div', { class: 'bb-head' },
+          h('a', { class: 'bb-title', href: pagePath({ id, title }), title: 'Ouvrir en pleine page' }, pageIcon(store.page(id)?.icon || 'table', 16),
+            h('span', { class: 'bb-title-text' }, title || 'Sans titre'), h('span', { class: 'sr-only' }, ' (ouvrir en pleine page)')),
+          !canWrite() && h('span', { class: 'ro-badge' }, icon('lock', 13), 'Lecture seule')),
+        h('div', { class: 'bt-toolbar bb-toolbar' }, viewTabs(), tools.length > 0 && h('div', { class: 'bt-tools' }, tools)),
+        !editableView && h('p', { class: 'muted bb-note' }, 'Vue en lecture seule dans la page : ouvrez la base en pleine page pour la modifier.'),
+        viewEl,
+        rows.length === 0 && c.type !== 'chart' && h('p', { class: 'muted bt-empty' }, data.rows.length ? 'Aucune ligne ne correspond aux filtres.' : 'Aucune ligne pour le moment.'),
+        h('div', { class: 'bt-foot bb-foot' },
+          c.type === 'table' && lines.length > shown
+            ? h('button', { class: 'btn btn-ghost btn-sm', onClick: () => { shown += pageSize; render(); } }, `Afficher plus (${shown} sur ${lines.length})`)
+            : h('span'),
+          h('span', { class: 'muted' }, `${data.rows.length} ${data.rows.length > 1 ? 'lignes' : 'ligne'}${rows.length !== data.rows.length ? `, ${rows.length} affichées` : ''}`)),
+      ].filter(Boolean));
+    } else {
+      // Lecteur : titre en lecture seule (lisible, non grisé, annoncé comme tel) et icône simple, cohérents avec le bandeau.
+      const titleEl = h('input', { class: 'bt-title', 'aria-label': 'Titre de la base', placeholder: 'Sans titre', maxlength: '300', readonly: !canWrite() });
+      titleEl.value = store.page(id)?.title ?? page.title;
+      if (canWrite()) titleEl.addEventListener('change', () => A.attempt(() => store.updatePage(id, { title: titleEl.value })).then(() => { document.title = `${titleEl.value || 'Base'} · BeNote`; }));
+      const iconBtn = canWrite()
+        ? h('button', { class: 'page-icon', title: 'Changer l’icône', onClick: (e) => A.pickIcon(e.currentTarget, id) }, pageIcon(store.page(id)?.icon || 'table', 26))
+        : h('span', { class: 'page-icon' }, pageIcon(store.page(id)?.icon || 'table', 26));
+      // Tableau et Kanban : cadre qui signale un débordement horizontal (ombre sur le bord concerné, voir watchOverflow).
+      scrollEl = c.type === 'kanban' || c.type === 'table' ? mainEl : null;
+      // Lecteur : aucune cellule focalisable, la zone elle-même l'est pour défiler au clavier (flèches).
+      if (scrollEl && !canWrite()) {
+        scrollEl.tabIndex = 0;
+        if (c.type === 'table') { scrollEl.setAttribute('role', 'region'); scrollEl.setAttribute('aria-label', 'Lignes de la base, défilement possible'); }
+      }
+      const shownEl = scrollEl ? h('div', { class: 'bt-frame' }, scrollEl) : mainEl;
+
+      // Actions secondaires : boutons sur grand écran, menu « Plus » sur téléphone (mêmes actions, voir le CSS).
+      const cardIds = /** @type {any} */ (c).cardFields;
+      const secondary = [
+        (c.type !== 'chart' || canWrite()) && { label: `Filtrer${filtersOn ? ` (${filtersOn})` : ''}`, active: !!filtersOn, run: (a) => filterPopover(a) },
+        c.type !== 'chart' && { label: `Trier${c.sort.length ? ` (${c.sort.length})` : ''}`, active: !!c.sort.length, run: (a) => sortPopover(a) },
+        c.type !== 'timeline' && c.type !== 'calendar' && c.type !== 'chart' && { label: `Colonnes${c.hidden.length ? ` (${props().length - c.hidden.length}/${props().length})` : ''}`, active: !!c.hidden.length, run: (a) => columnsPopover(a) },
+        c.type === 'kanban' && { label: `Propriétés des cartes${Array.isArray(cardIds) ? ` (${cardIds.length})` : ''}`, active: Array.isArray(cardIds), title: 'Colonnes montrées sur les cartes', run: (a) => cardFieldsPopover(a, viewCtx) },
+        { label: 'CSV', menuLabel: 'Exporter en CSV', icon: 'download', href: `/api/v3/bases/${id}/export` },
+        canWrite() && { label: 'Automatisations', icon: 'wand', title: 'Automatisations et boutons de ligne', run: () => openAutomations({ baseId: id, title: store.page(id)?.title ?? data.page.title, properties: props(), onChange: () => load(true) }) },
+        canWrite() && { label: 'Formulaires', icon: 'file', title: 'Formulaires publics qui ajoutent des lignes', run: () => openForms({ baseId: id, title: store.page(id)?.title ?? data.page.title, properties: props() }) },
+        canWrite() && { label: 'Réglages', menuLabel: 'Réglages de la base', ariaLabel: 'Réglages de la base', icon: 'settings', title: 'Sous-éléments, dépendances, chronologie', run: () => openSettings() },
+      ].filter(Boolean);
+      const secondaryEl = (d) => (d.href
+        ? h('a', { class: 'btn btn-ghost btn-sm bt-sec', href: d.href, download: '' }, d.icon && icon(d.icon, 14), d.label)
+        : h('button', { class: `btn btn-ghost btn-sm bt-sec${d.active ? ' active' : ''}`, 'aria-label': d.ariaLabel ?? null, title: d.title ?? null, onClick: (e) => d.run(e.currentTarget) }, d.icon && icon(d.icon, 14), d.label));
+      const moreBtn = h('button', {
+        class: 'btn btn-ghost btn-sm bt-more', 'aria-label': 'Plus d’actions', 'aria-haspopup': 'menu',
+        onClick: () => openMenu(moreBtn, secondary.map((d) => ({
+          label: d.menuLabel ?? d.label, icon: d.icon ?? null, checked: d.active ? true : null,
+          onClick: () => { if (d.href) download(d.href); else d.run(moreBtn); },
+        }))),
+      }, icon('more', 14), 'Plus');
+      // « Nouvelle ligne » en haut aussi : avec beaucoup de lignes, celui du bas est loin. Mêmes conditions que celui du bas.
+      const canAddRow = canWrite() && c.type !== 'kanban' && c.type !== 'chart';
+      const topAdd = canAddRow && h('button', { class: 'btn btn-primary btn-sm bt-top-add', disabled: data.rows.length >= data.limits.rows, onClick: () => addRow() }, icon('plus', 14), 'Nouvelle ligne');
+      body.replaceChildren(...[
+        h('div', { class: 'bt-head' }, iconBtn, titleEl),
+        progressEl(),
+        !canWrite() && readOnlyNotice({ kind: 'base', lastEditor: store.page(id)?.updatedBy ?? page.updatedBy }),
+        h('div', { class: 'bt-toolbar' },
+          viewTabs(),
+          h('div', { class: 'bt-tools' },
+            c.type === 'kanban' && groupSelect(viewCtx),
+            secondary.map(secondaryEl),
+            secondary.length > 0 && moreBtn,
+            topAdd)),
+        shownEl,
+        rows.length === 0 && c.type !== 'chart' && h('p', { class: 'muted bt-empty' }, data.rows.length ? 'Aucune ligne ne correspond aux filtres.' : 'Aucune ligne pour le moment.'),
+        c.type === 'table' && lines.length > shown && h('button', { class: 'btn btn-ghost btn-sm', onClick: () => { shown += PAGE_SIZE; render(); } }, `Afficher ${Math.min(PAGE_SIZE, lines.length - shown)} lignes de plus (${shown} sur ${lines.length})`),
+        h('div', { class: 'bt-foot' },
+          canWrite() && c.type !== 'kanban' && c.type !== 'chart' && h('div', { class: 'bt-newrow', role: 'group', 'aria-label': 'Ajout de ligne' },
+            h('button', { class: 'btn btn-ghost btn-sm', disabled: data.rows.length >= data.limits.rows, onClick: () => addRow() }, icon('plus', 14), 'Nouvelle ligne'),
+            h('button', { class: 'btn btn-ghost btn-sm', 'aria-haspopup': 'menu', title: 'Nouvelle ligne depuis un modèle, gérer les modèles', onClick: (e) => templatesMenu(e.currentTarget) },
+              `Modèles de ligne${tplCount ? ` (${tplCount})` : ''}`, icon('chevron', 12))),
+          h('span', { class: 'muted' }, `${data.rows.length} ${data.rows.length > 1 ? 'lignes' : 'ligne'}${rows.length !== data.rows.length ? `, ${rows.length} affichées` : ''}`)),
+      ].filter(Boolean));
+    }
     watchOverflow(scrollEl);
-    if (pendingFocus?.card && !editing) {
+    // Panneau latéral ouvert : redessiné avec les données à jour ; le focus y revient si la saisie venait de lui.
+    const panelFocus = pendingFocus?.inPanel ? pendingFocus : null;
+    paintPanel();
+    if (panelFocus && !editing) {
+      pendingFocus = null;
+      /** @type {HTMLElement | null} */ (panel?.el.querySelector(`.bt-cell-btn[data-prop="${CSS.escape(panelFocus.propId ?? '')}"]`))?.focus();
+    } else if (pendingFocus?.card && !editing) {
       const card = body.querySelector(`li[data-row="${pendingFocus.rowId}"]`);
       pendingFocus = null;
-      (card?.querySelector('.bt-card-name') ?? card?.querySelector('.bt-card-menu'))?.focus();
+      /** @type {HTMLElement | null} */ (card?.querySelector('.bt-card-name') ?? card?.querySelector('.bt-card-menu'))?.focus();
     } else if (pendingFocus && !editing) {
       const target = [...body.querySelectorAll(`tr[data-row="${pendingFocus.rowId}"] .bt-cell-btn, li[data-row="${pendingFocus.rowId}"] .bt-card-name`)].find((b) => !b.dataset.prop || b.dataset.prop === pendingFocus.propId);
       pendingFocus = null;
@@ -1334,11 +1376,21 @@ export async function showBase(initial) {
   };
   window.addEventListener('notabene:base', onRemote);
 
-  setView({
-    kind: 'base',
-    id,
-    destroy() { destroyed = true; overflowObs?.disconnect(); watched = null; for (const t of saveTimers.values()) clearTimeout(t); window.removeEventListener('notabene:base', onRemote); closePopover(); },
+  return {
+    destroy() {
+      if (destroyed) return;
+      destroyed = true;
+      overflowObs?.disconnect();
+      watched = null;
+      for (const t of saveTimers.values()) clearTimeout(t);
+      clearTimeout(announceTimer);
+      reloadSoon.cancel();
+      window.removeEventListener('notabene:base', onRemote);
+      if (panel) { panel.el.remove(); panel = null; }
+      // Bloc intégré : un menu ouvert par un autre bloc de la page reste ouvert.
+      if (!embedded || editing) closePopover();
+    },
     onStore() { if (!destroyed && data && !editing) render(); },
-  });
-  await load();
+    ready: load(),
+  };
 }

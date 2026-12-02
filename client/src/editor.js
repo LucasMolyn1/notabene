@@ -70,7 +70,7 @@ function baseExtensions({ collab = false, shareToken = null } = {}) {
     Mention,
     CommentAnchor,
     Embed,
-    BaseBlock,
+    BaseBlock.configure({ shareToken }),
     Mermaid,
     MathBlock,
     PlantUml,

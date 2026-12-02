@@ -74,6 +74,8 @@ export interface Option { id: string; name: string; color: typeof OPTION_COLORS[
 
 // Vue : tri, filtres, colonnes masquées. Rien d'exécutable : des identifiants de colonnes, des opérateurs d'une liste fermée.
 export const FILTER_OPS = ['contains', 'eq', 'neq', 'gt', 'lt', 'empty', 'notempty'] as const;
+/** Colonnes montrées au plus sur une carte de Kanban. */
+export const MAX_CARD_FIELDS = 8;
 export const VIEW_TYPES = ['table', 'kanban', 'timeline', 'calendar', 'chart'] as const;
 export const TIMELINE_SCALES = ['day', 'week', 'month', 'quarter'] as const;
 export const CALENDAR_MODES = ['month', 'week'] as const;
@@ -110,6 +112,8 @@ export const viewConfigSchema = z.object({
     value: z.union([z.string().max(200), z.number().finite(), z.boolean()]).nullable().optional(),
   })).max(10).default([]),
   hidden: z.array(z.string().max(40)).max(MAX_PROPERTIES).default([]),
+  // `kanban` : colonnes montrées sur les cartes, dans l'ordre (absent : les trois premières colonnes visibles).
+  cardFields: z.array(z.string().max(40)).max(MAX_CARD_FIELDS).optional(),
 }).strict();
 export type ViewConfig = z.output<typeof viewConfigSchema>;
 
@@ -451,6 +455,7 @@ function remapView(c: ViewConfig, map: (id: string) => string | undefined): View
     sort: c.sort.flatMap((s) => { const p = map(s.propertyId); return p ? [{ ...s, propertyId: p }] : []; }),
     filters: c.filters.flatMap((f) => { const p = map(f.propertyId); return p ? [{ ...f, propertyId: p }] : []; }),
     hidden: ids(c.hidden),
+    ...(type === 'kanban' && c.cardFields ? { cardFields: ids(c.cardFields) } : {}),
   };
 }
 
@@ -1095,7 +1100,7 @@ export function checkViewConfig(db: DB, baseId: string, config: ViewConfig): Vie
   const props = propertiesOf(db, baseId);
   const ids = new Set(props.map((p) => p.id));
   const all = [
-    ...config.sort.map((s) => s.propertyId), ...config.filters.map((f) => f.propertyId), ...config.hidden,
+    ...config.sort.map((s) => s.propertyId), ...config.filters.map((f) => f.propertyId), ...config.hidden, ...(config.cardFields ?? []),
     ...[config.groupBy, config.colorBy, config.dateId, config.endId, config.valueId].filter((x): x is string => x !== undefined),
   ];
   if (all.some((id) => !ids.has(id))) throw new HttpError(400, 'La vue cite une colonne inconnue');
@@ -1125,6 +1130,8 @@ export function checkViewConfig(db: DB, baseId: string, config: ViewConfig): Vie
     if (config.groupBy !== undefined && !choice(config.groupBy)) throw new HttpError(400, 'Une chronologie se regroupe selon une colonne Sélection ou Statut');
     if (config.colorBy !== undefined && !choice(config.colorBy)) throw new HttpError(400, 'Une chronologie se colore selon une colonne Sélection ou Statut');
   } else if (config.groupBy !== undefined && !chart) throw new HttpError(400, 'Seules les vues Kanban, chronologie et graphique se rangent par colonne');
+  if (config.cardFields !== undefined && config.type !== 'kanban') throw new HttpError(400, 'Les colonnes des cartes ne concernent que le Kanban');
+  if (config.cardFields && new Set(config.cardFields).size !== config.cardFields.length) throw new HttpError(400, 'Une colonne est citée deux fois sur les cartes');
   if (config.type !== 'timeline' && (config.scale !== undefined || config.colorBy !== undefined)) throw new HttpError(400, 'Échelle et couleur ne concernent que la chronologie');
   if (config.type === 'calendar') {
     // Début : une colonne Date ou Plage de dates ; une plage porte sa propre fin (pas de colonne de fin en plus).
@@ -1151,6 +1158,7 @@ export function checkViewConfig(db: DB, baseId: string, config: ViewConfig): Vie
     ...(chart && valueId !== undefined ? { valueId } : {}),
     ...(chart ? { limit: config.limit ?? 20 } : {}),
     sort: config.sort, filters: config.filters, hidden: config.hidden,
+    ...(config.cardFields !== undefined ? { cardFields: config.cardFields } : {}),
   };
 }
 

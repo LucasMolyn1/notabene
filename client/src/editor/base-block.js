@@ -1,19 +1,23 @@
-// Bloc « base » : affiche une base (tableau ou Kanban) dans une page, en lecture seule. Le bloc ne contient que l'identifiant de la base et
-// celui de la vue ; le contenu est demandé au serveur à chaque affichage, avec les droits de la personne qui lit. Sans accès (ou sans
-// compte), le bloc reste neutre : ni titre, ni cellule. Aucune valeur n'est insérée comme HTML.
+// Bloc « base » : une base (tableau, Kanban, etc.) modifiable dans une page, comme en pleine page (voir mountBase dans base.js).
+// Le bloc ne contient que l'identifiant de la base et celui de la vue de départ ; le contenu est demandé au serveur à chaque affichage,
+// avec les droits de la personne qui lit. Sans accès (ou sans compte), le bloc reste neutre : ni titre, ni cellule.
+// Droits : ceux de la BASE, pas ceux de la page. Une page en lecture seule (droit, mode Lecture) ne verrouille que son texte ; la base
+// garde ses propres permissions, vérifiées par le serveur à chaque écriture, comme quand on l'ouvre en pleine page.
+// Cohabitation avec l'éditeur : les événements nés dans la zone de la base ne vont jamais à ProseMirror (saisie, clavier, glisser
+// des cartes, annuler) ; le bloc se déplace par sa poignée. Aucune valeur n'est insérée comme HTML.
 import { Node, mergeAttributes } from '@tiptap/core';
 import { api } from '../api.js';
-import { applyView, textOf } from '../base-model.js';
-import { h, debounce } from '../util.js';
+import { h } from '../util.js';
 import { icon } from '../icons.js';
 import { store } from '../store.js';
 import { session } from '../session.js';
-import { pagePath } from '../urls.js';
 import { openModal, toast } from '../ui.js';
+import { mountBase } from '../base.js';
 
 const ID = /^[A-Za-z0-9_-]{1,64}$/;
 
-// Un seul chargement par base, partagé par tous les blocs de la page (et réutilisé quelques secondes) : N blocs de la même base ne font pas N requêtes.
+// Premier chargement partagé par les blocs de la même base (et réutilisé quelques secondes) : N blocs ne font pas N requêtes.
+// Chaque bloc en prend une copie ; les rechargements suivants (après une modification) passent par le serveur.
 const FRESH_MS = 3000;
 const loads = new Map();
 const fetchBase = (baseId) => {
@@ -27,48 +31,15 @@ const fetchBase = (baseId) => {
 };
 // Une modification annoncée par le serveur invalide le cache (un seul écouteur pour tous les blocs).
 window.addEventListener('notabene:base', (e) => { const pageId = /** @type {CustomEvent} */ (e).detail?.pageId; if (pageId) loads.delete(pageId); });
-const MAX_ROWS_SHOWN = 8;
-const MAX_COLS_SHOWN = 6;
-
-function snapshot(data, viewId) {
-  const view = data.views.find((v) => v.id === viewId) ?? data.views[0];
-  const known = (id) => data.properties.some((p) => p.id === id);
-  const c = {
-    type: view.config.type === 'kanban' && known(view.config.groupBy) ? 'kanban' : 'table',
-    groupBy: view.config.groupBy,
-    sort: view.config.sort.filter((s) => known(s.propertyId)),
-    filters: view.config.filters.filter((f) => known(f.propertyId)),
-    hidden: view.config.hidden.filter(known),
-  };
-  const rows = applyView(data.properties, data.rows, c);
-  const props = data.properties.filter((p) => !c.hidden.includes(p.id));
-
-  if (c.type === 'kanban') {
-    const g = data.properties.find((p) => p.id === c.groupBy);
-    const title = data.properties[0];
-    const lanes = [...g.options.map((o) => ({ id: o.id, label: o.name, color: o.color })), { id: null, label: 'Sans valeur', color: 'gray' }];
-    return h('div', { class: 'bt-board bt-mini', role: 'group', 'aria-label': `Kanban, rangé par ${g.name}` }, lanes.map((lane) => {
-      const inLane = rows.filter((r) => (r.values[g.id] ?? null) === lane.id);
-      if (lane.id === null && !inLane.length) return null;
-      return h('section', { class: 'bt-lane', 'aria-label': `${lane.label}, ${inLane.length} carte${inLane.length > 1 ? 's' : ''}` },
-        h('header', { class: 'bt-lane-head' }, h('span', { class: `bt-dot c-${lane.color}` }), h('strong', null, lane.label), h('span', { class: 'muted' }, String(inLane.length))),
-        h('ul', { class: 'bt-lane-list' }, inLane.slice(0, MAX_ROWS_SHOWN).map((r) => h('li', { class: 'bt-card' }, h('div', { class: 'bt-card-title' }, textOf(title, r.values[title.id]) || 'Sans titre'))),
-          inLane.length > MAX_ROWS_SHOWN && h('li', { class: 'muted' }, `… et ${inLane.length - MAX_ROWS_SHOWN} autres`)));
-    }).filter(Boolean));
-  }
-
-  const cols = props.slice(0, MAX_COLS_SHOWN);
-  return h('div', { class: 'bt-scroll bt-mini' }, h('table', { class: 'bt-table', 'aria-label': `Aperçu de la base ${data.page.title || ''}` },
-    h('thead', null, h('tr', null, cols.map((p) => h('th', { scope: 'col', class: 'bt-th' }, h('span', { class: 'bt-th-btn' }, p.name))))),
-    h('tbody', null, rows.slice(0, MAX_ROWS_SHOWN).map((r) => h('tr', null, cols.map((p) => h('td', { class: 'bt-cell' }, textOf(p, r.values[p.id]))))))),
-  rows.length > MAX_ROWS_SHOWN && h('p', { class: 'muted bt-pad' }, `${rows.length - MAX_ROWS_SHOWN} lignes de plus dans la base`));
-}
 
 export const BaseBlock = Node.create({
   name: 'baseBlock',
   group: 'block',
   atom: true,
   draggable: true,
+
+  // Lecture par un lien public : le bloc reste neutre, même pour une personne connectée.
+  addOptions() { return { shareToken: null }; },
 
   addAttributes() {
     return {
@@ -87,34 +58,32 @@ export const BaseBlock = Node.create({
     return ({ node }) => {
       const baseId = ID.test(String(node.attrs.id)) ? node.attrs.id : null;
       const viewId = ID.test(String(node.attrs.view)) ? node.attrs.view : null;
-      const dom = h('div', { class: 'base-block', contenteditable: 'false', 'data-base-block': '' });
-      let alive = true;
+      // Poignée : seule partie du bloc laissée à l'éditeur (sélection du bloc, glisser pour le déplacer).
+      const grip = h('div', { class: 'bb-grip', draggable: 'true', title: 'Glisser pour déplacer le bloc', 'aria-hidden': 'true' }, icon('move', 14));
+      // Zone de la base : tout ce qui s'y passe reste à la base (voir stopEvent).
+      const zone = h('div', { class: 'bb-zone' });
+      const dom = h('div', { class: 'base-block', contenteditable: 'false', 'data-base-block': '' }, grip, zone);
+      // ProseMirror rend tout le bloc déplaçable (nœud « draggable ») : seule la poignée doit l'être, sinon sélectionner du texte
+      // dans une cellule ou glisser une carte déplacerait le bloc.
+      queueMicrotask(() => dom.removeAttribute('draggable'));
+      // Glisser né dans la zone : seules les cartes du Kanban se glissent ; le reste (texte, liens, images) ne part pas.
+      zone.addEventListener('dragstart', (e) => {
+        const t = /** @type {Element} */ (e.target);
+        if (!(t instanceof Element) || !t.closest('.bt-card[draggable="true"]')) e.preventDefault();
+      });
 
-      const neutral = (text) => dom.replaceChildren(h('div', { class: 'embed-card' }, h('p', { class: 'muted' }, text)));
-      async function paint() {
-        if (!baseId || !session.user) { neutral('Base non affichée : connexion requise.'); return; }
-        try {
-          const data = await fetchBase(baseId);
-          if (!alive) return;
-          dom.replaceChildren(
-            h('div', { class: 'embed-bar' },
-              h('span', { class: 'embed-host' }, icon('table', 14), ` ${data.page.title || 'Sans titre'}`),
-              h('a', { class: 'embed-open', href: pagePath({ id: baseId, title: data.page.title }) }, 'Ouvrir la base')),
-            snapshot(data, viewId));
-        } catch {
-          if (alive) neutral('Base introuvable, ou vous n’y avez pas accès.');
-        }
-      }
-      const later = debounce(paint, 500);
-      const onRemote = (e) => { if (e.detail?.pageId === baseId) later(); };
-      window.addEventListener('notabene:base', onRemote);
-      paint();
+      let mounted = null;
+      if (!baseId || !session.user || this.options.shareToken) zone.replaceChildren(h('div', { class: 'embed-card' }, h('p', { class: 'muted' }, 'Base non affichée : connexion requise.')));
+      else mounted = mountBase(zone, { baseId, viewId, embedded: true, firstLoad: () => fetchBase(baseId) });
 
       return {
         dom,
-        stopEvent: () => false,
+        // Saisie, clics, clavier (dont Ctrl/Cmd+Z), glisser-déposer : rien de ce qui naît dans la zone n'atteint l'éditeur de la page.
+        stopEvent: (event) => zone.contains(/** @type {globalThis.Node} */ (event.target)),
         ignoreMutation: () => true,
-        destroy() { alive = false; later.cancel?.(); window.removeEventListener('notabene:base', onRemote); },
+        // Même base et même vue de départ : le bloc est gardé tel quel (sa vue courante et ses saisies ne sont pas perdues).
+        update: (next) => next.type.name === 'baseBlock' && next.attrs.id === node.attrs.id && next.attrs.view === node.attrs.view,
+        destroy() { mounted?.destroy(); },
       };
     };
   },
