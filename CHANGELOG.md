@@ -9,6 +9,8 @@ La version de référence est le champ `version` de `package.json` ; le premier 
 ### Ajouté
 - **Base modifiable dans une page** : le bloc « base » permet désormais de modifier les cellules et les cartes, d'ajouter des lignes, de glisser les cartes du Kanban, de changer de vue et d'ouvrir une ligne dans un panneau latéral, avec les droits de la base. Calendrier, chronologie et graphique y restent en lecture seule.
 - **Propriétés des cartes** : chaque vue Kanban choisit les colonnes montrées sur ses cartes (8 au plus).
+- **Groupes de statut** : chaque option d'une colonne Statut appartient à un groupe (À faire, En cours, Terminé), choisi dans le dialogue de la colonne ; c'est le groupe « Terminé », et non plus la dernière option, qui compte pour la progression et les tâches. Les bases existantes gardent leur comportement (dernière option « Terminé », première « À faire »).
+- **Colonnes du Kanban** : menu sur l'en-tête de chaque colonne (renommer, couleur, groupe, déplacer à gauche ou à droite, masquer dans cette vue, supprimer avec le nombre de cartes qui passeront en « Sans valeur »), « Ajouter un statut » (ou une option) en fin de tableau, colonnes réordonnées en glissant leur en-tête. Ces actions modifient la colonne de la base, y compris depuis le bloc intégré ; « Masquer » ne touche que la vue (`hiddenGroups`), et « Colonnes masquées » permet de les réafficher.
 
 ## [3.21.1] - 2026-12-01
 

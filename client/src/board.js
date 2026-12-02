@@ -1,12 +1,18 @@
 // Kanban d'une base : une colonne par option de la colonne de rangement, une carte par ligne. Déplacer une carte (glisser à la souris,
-// ou « Déplacer vers » dans le menu de la carte au clavier) modifie la cellule de rangement. Aucune valeur n'est insérée comme HTML.
+// ou « Déplacer vers » dans le menu de la carte au clavier) modifie la cellule de rangement. Le menu d'une colonne (ou le glisser de
+// son en-tête) modifie les options de la colonne de rangement ; « Masquer » ne touche que la vue. Aucune valeur n'est insérée comme HTML.
 import { h, uid } from './util.js';
 import { icon } from './icons.js';
-import { openMenu, openPopover } from './ui.js';
-import { textOf } from './base-model.js';
+import { confirmModal, openMenu, openModal, openPopover, toast } from './ui.js';
+import { OPTION_COLORS, STATUS_GROUPS, optionGroup, textOf } from './base-model.js';
 
 /** Type propre à l'application pour le glisser d'une carte : un texte glissé depuis ailleurs n'est jamais pris pour une carte. */
 export const CARD_TYPE = 'application/x-notabene-card';
+/** Type distinct pour le glisser d'un en-tête de colonne : une carte n'est jamais prise pour une colonne, ni l'inverse. */
+export const LANE_TYPE = 'application/x-notabene-lane';
+/** Options au plus par colonne (même plafond que le serveur, MAX_OPTIONS). */
+const MAX_OPTIONS = 100;
+const plural = (n, one, many) => `${n} ${n > 1 ? many : one}`;
 /** Colonnes montrées au plus sur une carte (même plafond que le serveur, MAX_CARD_FIELDS). */
 export const MAX_CARD_FIELDS = 8;
 const DEFAULT_FIELDS = 3;
@@ -30,6 +36,7 @@ export function cardFields(props, c) {
  *   display: (p: any, v: any) => any, openBtn: (row: any, cls?: string) => HTMLElement, editCell: (cell: HTMLElement, row: any, p: any) => void,
  *   commit: (row: any, p: any, value: any) => any, announce: (text: string) => void, focusCard: (rowId: string) => void,
  *   rowButtons: () => any[], runButton: (b: any, row: any) => void, removeRow: (row: any) => void, addRow: (values: any) => void, rerender: () => void,
+ *   saveOptions: (p: any, options: any[], message: string) => Promise<boolean>, setConfig: (next: any) => void, focusLane: (key: string) => void,
  * }} ctx
  */
 export function boardEl(ctx) {
@@ -39,6 +46,8 @@ export function boardEl(ctx) {
   const titleProp = props[0];
   const fields = cardFields(props, c);
   const lanes = [...g.options.map((o) => ({ id: o.id, label: o.name, color: o.color })), { id: null, label: 'Sans valeur', color: 'gray' }];
+  const hidden = new Set(Array.isArray(c.hiddenGroups) ? c.hiddenGroups : []);
+  const keyOf = (lane) => lane.id ?? '';
   const move = (row, laneId) => {
     if ((row.values[g.id] ?? null) === laneId) return;
     ctx.focusCard(row.id);
@@ -82,21 +91,180 @@ export function boardEl(ctx) {
     return el;
   };
 
+  // ---- Colonnes : options de la colonne de rangement (base) et colonnes masquées (vue) ----
+  const isStatus = g.type === 'status';
+  // Groupes explicites : une ancienne base (sans groupe enregistré) garde ceux déduits de la place, même après un déplacement.
+  const opts = g.options.map((o, i, all) => ({ id: o.id, name: o.name, color: o.color, ...(isStatus ? { group: optionGroup(all, i) } : {}) }));
+  const save = (list, message, focusKey) => { ctx.focusLane(focusKey); return ctx.saveOptions(g, list, message); };
+  // Depuis une boîte de dialogue : enregistré une fois la boîte fermée, pour que le focus revienne sur le Kanban redessiné.
+  const saveAfterClose = (list, message, focusKey) => { setTimeout(() => save(list, message, focusKey), 0); };
+  const moveOption = (from, to) => {
+    const list = opts.slice();
+    const [item] = list.splice(from, 1);
+    list.splice(Math.min(to, list.length), 0, item);
+    const at = list.indexOf(item);
+    save(list, `Colonne « ${item.name} » déplacée en position ${at + 1} sur ${list.length}`, item.id);
+  };
+  const setHidden = (next, message, focusKey) => {
+    const cur = { ...c };
+    if (next.length) cur.hiddenGroups = next; else delete cur.hiddenGroups;
+    ctx.focusLane(focusKey);
+    ctx.announce(message);
+    ctx.setConfig(cur);
+  };
+  /** Nom, couleur et, pour un Statut, groupe : formulaire commun à « Renommer » et « Ajouter ». */
+  const optionForm = (o) => {
+    const fid = `bt-lane-${uid()}`;
+    const name = h('input', { id: `${fid}-name`, class: 'input', maxlength: '40', autocomplete: 'off' });
+    name.value = o?.name ?? '';
+    const color = h('select', { id: `${fid}-color`, class: 'input' }, Object.entries(OPTION_COLORS).map(([k, l]) => h('option', { value: k }, l)));
+    color.value = o?.color ?? 'gray';
+    const group = isStatus && h('select', { id: `${fid}-group`, class: 'input' }, Object.entries(STATUS_GROUPS).map(([k, l]) => h('option', { value: k }, l)));
+    if (group) group.value = o?.group ?? 'doing';
+    const el = h('div', { class: 'stack' },
+      h('div', { class: 'field' }, h('label', { for: name.id }, 'Nom'), name),
+      !o && h('div', { class: 'field' }, h('label', { for: color.id }, 'Couleur'), color),
+      !o && group && h('div', { class: 'field' }, h('label', { for: group.id }, 'Groupe'), group));
+    /** Valeur saisie, ou null (message affiché) si le nom est vide ou déjà pris. */
+    const value = () => {
+      const n = name.value.trim();
+      if (!n) { toast('Donnez un nom', { kind: 'error' }); return null; }
+      if (opts.some((x) => x.id !== o?.id && x.name.toLocaleLowerCase('fr') === n.toLocaleLowerCase('fr'))) { toast(`« ${n} » existe déjà dans cette colonne`, { kind: 'error' }); return null; }
+      return { name: n, color: color.value, ...(group ? { group: group.value } : {}) };
+    };
+    return { el, value, focus: () => name.focus() };
+  };
+  const rename = (o) => {
+    const f = optionForm(o);
+    openModal({ title: `Renommer la colonne « ${o.name} »`, body: f.el, actions: [{ label: 'Annuler' }, {
+      label: 'Enregistrer', primary: true,
+      onClick: () => {
+        const v = f.value();
+        if (!v) return false;
+        if (v.name !== o.name) saveAfterClose(opts.map((x) => (x.id === o.id ? { ...x, name: v.name } : x)), `Colonne renommée « ${v.name} »`, o.id);
+        return true;
+      },
+    }] });
+    f.focus();
+  };
+  const addOption = () => {
+    const f = optionForm(null);
+    openModal({ title: isStatus ? 'Ajouter un statut' : 'Ajouter une option', body: f.el, actions: [{ label: 'Annuler' }, {
+      label: 'Ajouter', primary: true,
+      onClick: () => {
+        const v = f.value();
+        if (!v) return false;
+        saveAfterClose([...opts, v], `Colonne « ${v.name} » ajoutée`, '+');
+        return true;
+      },
+    }] });
+    f.focus();
+  };
+  const remove = async (o, count) => {
+    const cards = count ? `${plural(count, 'carte passera', 'cartes passeront')} en « Sans valeur ».` : 'Aucune carte n’est concernée.';
+    const ok = await confirmModal({ title: `Supprimer la colonne « ${o.name} »`, message: `L’option « ${o.name} » sera retirée de « ${g.name} ». ${cards}`, confirm: 'Supprimer', danger: true });
+    if (!ok) return;
+    save(opts.filter((x) => x.id !== o.id), `Colonne « ${o.name} » supprimée`, '');
+  };
+  const laneMenu = (anchor, lane) => {
+    const hideItem = {
+      label: 'Masquer dans cette vue', icon: 'eye',
+      onClick: () => setHidden([...hidden, keyOf(lane)], `Colonne « ${lane.label} » masquée dans cette vue`, '+'),
+    };
+    const i = opts.findIndex((x) => x.id === lane.id);
+    if (i < 0) { openMenu(anchor, [hideItem]); return; }
+    const o = opts[i];
+    // Toutes les cartes de l'option comptent, même celles écartées par un filtre de la vue.
+    const count = data.rows.filter((r) => r.values[g.id] === o.id).length;
+    openMenu(anchor, [
+      { label: 'Renommer', icon: 'pencil', onClick: () => rename(o) },
+      {
+        label: 'Couleur', hint: OPTION_COLORS[o.color],
+        onClick: () => openMenu(anchor, [{ heading: `Couleur de « ${o.name} »` }, ...Object.entries(OPTION_COLORS).map(([k, l]) => ({
+          label: l, checked: k === o.color, onClick: () => { if (k !== o.color) save(opts.map((x) => (x.id === o.id ? { ...x, color: k } : x)), `Couleur de « ${o.name} » : ${l}`, o.id); },
+        }))]),
+      },
+      isStatus && {
+        label: 'Groupe', hint: STATUS_GROUPS[o.group],
+        onClick: () => openMenu(anchor, [{ heading: `Groupe de « ${o.name} »` }, ...Object.entries(STATUS_GROUPS).map(([k, l]) => ({
+          label: l, checked: k === o.group, onClick: () => { if (k !== o.group) save(opts.map((x) => (x.id === o.id ? { ...x, group: k } : x)), `« ${o.name} » rangé dans le groupe ${l}`, o.id); },
+        }))]),
+      },
+      { sep: true },
+      { label: 'Déplacer à gauche', disabled: i === 0, onClick: () => moveOption(i, i - 1) },
+      { label: 'Déplacer à droite', disabled: i === opts.length - 1, onClick: () => moveOption(i, i + 1) },
+      hideItem,
+      { sep: true },
+      { label: 'Supprimer', icon: 'trash', danger: true, onClick: () => remove(o, count) },
+    ]);
+  };
+  const hiddenLanes = lanes.filter((l) => hidden.has(keyOf(l)));
+  const extra = canWrite && h('div', { class: 'bt-lane-extra' },
+    h('button', {
+      class: 'btn btn-ghost btn-sm', 'data-lane-menu': '+', disabled: opts.length >= MAX_OPTIONS, onClick: addOption,
+    }, icon('plus', 14), isStatus ? 'Ajouter un statut' : 'Ajouter une option'),
+    hiddenLanes.length > 0 && h('button', {
+      class: 'btn btn-ghost btn-sm', 'aria-haspopup': 'menu',
+      onClick: (e) => openMenu(e.currentTarget, [
+        { heading: 'Réafficher' },
+        ...hiddenLanes.map((l) => ({
+          label: l.label, icon: 'eye',
+          onClick: () => setHidden([...hidden].filter((k) => k !== keyOf(l)), `Colonne « ${l.label} » réaffichée`, keyOf(l)),
+        })),
+        hiddenLanes.length > 1 && { sep: true },
+        hiddenLanes.length > 1 && { label: 'Tout réafficher', onClick: () => setHidden([], 'Toutes les colonnes réaffichées', '+') },
+      ]),
+    }, `Colonnes masquées (${hiddenLanes.length})`));
+
   return h('div', { class: 'bt-board', role: 'group', 'aria-label': `Kanban, rangé par ${g.name}` }, lanes.map((lane) => {
+    if (hidden.has(keyOf(lane))) return null;
     const inLane = rows.filter((r) => (r.values[g.id] ?? null) === lane.id);
     if (lane.id === null && !inLane.length && !canWrite) return null;
     const cap = laneShown.get(lane.id) ?? pageSize;
     const list = h('ul', { class: 'bt-lane-list', 'aria-label': `${lane.label}, ${inLane.length} carte${inLane.length > 1 ? 's' : ''}` }, inLane.slice(0, cap).map((r) => card(r, lane)));
-    const laneEl = h('section', { class: 'bt-lane', 'data-lane': lane.id ?? '' },
-      h('header', { class: 'bt-lane-head' }, h('span', { class: `bt-dot c-${lane.color}` }), h('strong', null, lane.label), h('span', { class: 'muted' }, String(inLane.length))),
+    const header = h('header', { class: 'bt-lane-head' }, h('span', { class: `bt-dot c-${lane.color}` }), h('strong', null, lane.label), h('span', { class: 'muted' }, String(inLane.length)),
+      canWrite && h('button', {
+        class: 'icon-btn bt-lane-menu', 'data-lane-menu': keyOf(lane), 'aria-label': `Actions de la colonne ${lane.label}`, title: 'Renommer, déplacer, masquer ou supprimer',
+        onClick: (e) => laneMenu(e.currentTarget, lane),
+      }, icon('more', 15)));
+    if (canWrite && lane.id !== null) {
+      // Glisser l'en-tête réordonne les colonnes (à la souris) ; au clavier, « Déplacer à gauche / à droite » du menu.
+      header.setAttribute('draggable', 'true');
+      header.addEventListener('dragstart', (e) => {
+        e.dataTransfer.setData(LANE_TYPE, JSON.stringify({ baseId, propId: g.id, optionId: lane.id }));
+        e.dataTransfer.effectAllowed = 'move';
+        header.closest('.bt-lane')?.classList.add('dragging');
+      });
+      header.addEventListener('dragend', () => header.closest('.bt-lane')?.classList.remove('dragging'));
+    }
+    const laneEl = h('section', { class: 'bt-lane', 'data-lane': keyOf(lane) },
+      header,
       list,
       inLane.length > cap && h('button', { class: 'btn btn-ghost btn-sm', onClick: () => { laneShown.set(lane.id, cap + pageSize); ctx.rerender(); } }, `Afficher ${Math.min(pageSize, inLane.length - cap)} cartes de plus (${cap} sur ${inLane.length})`),
       canWrite && h('button', { class: 'btn btn-ghost btn-sm bt-lane-add', disabled: data.rows.length >= data.limits.rows, onClick: () => ctx.addRow(lane.id ? { [g.id]: lane.id } : {}) }, icon('plus', 14), `Nouvelle carte (${lane.label})`));
     if (canWrite) {
-      laneEl.addEventListener('dragover', (e) => { if (!e.dataTransfer.types.includes(CARD_TYPE)) return; e.preventDefault(); e.dataTransfer.dropEffect = 'move'; laneEl.classList.add('over'); });
-      laneEl.addEventListener('dragleave', (e) => { if (!laneEl.contains(/** @type {Node | null} */ (e.relatedTarget))) laneEl.classList.remove('over'); });
+      laneEl.addEventListener('dragover', (e) => {
+        const types = e.dataTransfer.types;
+        if (types.includes(CARD_TYPE)) laneEl.classList.add('over');
+        else if (types.includes(LANE_TYPE)) laneEl.classList.add('lane-over');
+        else return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'move';
+      });
+      laneEl.addEventListener('dragleave', (e) => { if (!laneEl.contains(/** @type {Node | null} */ (e.relatedTarget))) laneEl.classList.remove('over', 'lane-over'); });
       laneEl.addEventListener('drop', (e) => {
-        laneEl.classList.remove('over');
+        laneEl.classList.remove('over', 'lane-over');
+        if (e.dataTransfer.types.includes(LANE_TYPE)) {
+          e.preventDefault();
+          let drag = null;
+          try { drag = JSON.parse(e.dataTransfer.getData(LANE_TYPE)); } catch { /* donnée étrangère */ }
+          if (drag?.baseId !== baseId || drag.propId !== g.id) return;
+          const from = opts.findIndex((o) => o.id === drag.optionId);
+          // « Sans valeur » reste en dernier : y déposer une colonne la place juste avant.
+          const to = lane.id === null ? opts.length : opts.findIndex((o) => o.id === lane.id);
+          if (from >= 0 && to >= 0 && from !== to) moveOption(from, to);
+          return;
+        }
         if (!e.dataTransfer.types.includes(CARD_TYPE)) return;
         e.preventDefault();
         let drop = null;
@@ -106,7 +274,7 @@ export function boardEl(ctx) {
       });
     }
     return laneEl;
-  }).filter(Boolean));
+  }).filter(Boolean), extra);
 }
 
 /**
@@ -117,7 +285,8 @@ export function groupSelect({ properties, config, setConfig }) {
   const choices = properties().filter((p) => p.type === 'status' || p.type === 'select');
   const sel = h('select', { class: 'input bt-group', 'aria-label': 'Ranger par' }, choices.map((p) => h('option', { value: p.id }, `Ranger par ${p.name}`)));
   sel.value = config().groupBy;
-  sel.addEventListener('change', () => setConfig({ ...config(), groupBy: sel.value }));
+  // Les colonnes masquées désignent des options de l'ancienne colonne de rangement : elles ne suivent pas le changement.
+  sel.addEventListener('change', () => { const next = { ...config(), groupBy: sel.value }; delete next.hiddenGroups; setConfig(next); });
   return sel;
 }
 
