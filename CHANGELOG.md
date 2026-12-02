@@ -11,6 +11,11 @@ La version de référence est le champ `version` de `package.json` ; le premier 
 - **Propriétés des cartes** : chaque vue Kanban choisit les colonnes montrées sur ses cartes (8 au plus).
 - **Groupes de statut** : chaque option d'une colonne Statut appartient à un groupe (À faire, En cours, Terminé), choisi dans le dialogue de la colonne ; c'est le groupe « Terminé », et non plus la dernière option, qui compte pour la progression et les tâches. Les bases existantes gardent leur comportement (dernière option « Terminé », première « À faire »).
 - **Colonnes du Kanban** : menu sur l'en-tête de chaque colonne (renommer, couleur, groupe, déplacer à gauche ou à droite, masquer dans cette vue, supprimer avec le nombre de cartes qui passeront en « Sans valeur »), « Ajouter un statut » (ou une option) en fin de tableau, colonnes réordonnées en glissant leur en-tête. Ces actions modifient la colonne de la base, y compris depuis le bloc intégré ; « Masquer » ne touche que la vue (`hiddenGroups`), et « Colonnes masquées » permet de les réafficher.
+- **Tableau lisible** (pleine page et bloc intégré) : largeur de colonne réglable en glissant le bord de l'en-tête ou au clavier (flèches, Début pour revenir à la largeur par défaut), « Retour à la ligne » par colonne dans le menu d'en-tête, tous deux enregistrés dans la vue (`widths`, de 80 à 800 pixels, et `wrap`) ; pour un lecteur, appliqués sans être enregistrés. Texte complet au survol d'une cellule texte.
+
+### Modifié
+- **Cellule texte** : saisie dans une zone de plusieurs lignes posée sur la cellule (Entrée valide, Maj+Entrée passe à la ligne, Échap annule).
+- **Barre d'outils de la base** : Filtrer, Trier et Nouvelle ligne restent visibles ; CSV, Colonnes, Automatisations, Formulaires et Réglages passent dans le menu « Plus ». « Nouvelle ligne » aussi en bas du bloc intégré.
 
 ## [3.21.1] - 2026-12-01
 

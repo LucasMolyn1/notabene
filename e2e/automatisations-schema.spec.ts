@@ -27,7 +27,8 @@ const info = (page: Page) => panel(page).locator('.wf-panel');
 
 async function openSchema(page: Page, baseId: string) {
   await page.goto(`/p/${baseId}`);
-  await page.getByRole('button', { name: 'Automatisations' }).click();
+  await page.getByRole('button', { name: 'Plus d’actions' }).click();
+  await page.getByRole('menuitem', { name: 'Automatisations' }).click();
   await expect(panel(page).getByRole('button', { name: 'Nouvelle automatisation' })).toBeVisible();
   await panel(page).getByRole('button', { name: 'Schéma', exact: true }).click();
   await expect(panel(page).getByRole('button', { name: 'Schéma', exact: true })).toHaveAttribute('aria-pressed', 'true');

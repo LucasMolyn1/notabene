@@ -26,6 +26,10 @@ const main = () => document.getElementById('main');
 const PAGE_SIZE = 300;
 // Bloc intégré à une page : moins de lignes (et de cartes par colonne) d'un coup, « Afficher plus » ensuite.
 const EMBED_PAGE = 25;
+// Tableau : bornes de la largeur d'une colonne (mêmes que le serveur) et pas du réglage au clavier.
+const MIN_COL_W = 80;
+const MAX_COL_W = 800;
+const COL_STEP = 20;
 
 export const TYPE_LABELS = {
   text: 'Texte', number: 'Nombre', date: 'Date', select: 'Sélection', multi_select: 'Multi-sélection',
@@ -119,7 +123,14 @@ export function mountBase(el, { baseId, viewId = null, embedded = false, crumbsE
     // Colonnes masquées : options encore présentes de la colonne de rangement (ou « Sans valeur »), sans doublon.
     const hiddenGroups = board && Array.isArray(c.hiddenGroups)
       ? { hiddenGroups: [...new Set(c.hiddenGroups.filter((x) => x === '' || group.options.some((o) => o.id === x)))] } : {};
-    return { type: board ? 'kanban' : 'table', ...(board ? { groupBy: c.groupBy } : {}), ...cards, ...hiddenGroups, sort: c.sort.filter((x) => known(x.propertyId)), filters: c.filters.filter((x) => known(x.propertyId)), hidden: c.hidden.filter(known) };
+    // Tableau : largeurs (colonnes existantes, entiers bornés) et colonnes qui reviennent à la ligne, sans doublon.
+    const widths = !board && c.widths && typeof c.widths === 'object'
+      ? Object.fromEntries(Object.entries(c.widths).filter(([k, w]) => known(k) && Number.isInteger(w) && w >= MIN_COL_W && w <= MAX_COL_W)) : null;
+    const table = board ? {} : {
+      ...(widths && Object.keys(widths).length ? { widths } : {}),
+      ...(Array.isArray(c.wrap) && c.wrap.some(known) ? { wrap: [...new Set(c.wrap.filter(known))] } : {}),
+    };
+    return { type: board ? 'kanban' : 'table', ...(board ? { groupBy: c.groupBy } : {}), ...cards, ...hiddenGroups, ...table, sort: c.sort.filter((x) => known(x.propertyId)), filters: c.filters.filter((x) => known(x.propertyId)), hidden: c.hidden.filter(known) };
   };
   const fail = (err) => toast(err?.message || 'Une erreur est survenue', { kind: 'error' });
 
@@ -451,7 +462,8 @@ export function mountBase(el, { baseId, viewId = null, embedded = false, crumbsE
     pendingFocus = { rowId: row.id, propId: p.id, inPanel: !!panel?.el.contains(cell) };
     const done = () => { editing = false; render(); };
     switch (p.type) {
-      case 'text': case 'number': case 'date': {
+      case 'text': editText(cell, row, p, v, done); break;
+      case 'number': case 'date': {
         const input = h('input', {
           class: 'input bt-input', type: p.type === 'text' ? 'text' : p.type, maxlength: p.type === 'text' ? '2000' : null,
           step: p.type === 'number' ? 'any' : null, 'aria-label': p.name,
@@ -570,6 +582,33 @@ export function mountBase(el, { baseId, viewId = null, embedded = false, crumbsE
     }
   }
 
+  /**
+   * Cellule texte : zone de plusieurs lignes posée par-dessus la cellule. Entrée valide, Maj+Entrée passe à la ligne,
+   * Échap annule ; quitter la zone enregistre.
+   */
+  function editText(cell, row, p, v, done) {
+    const area = h('textarea', { class: 'input bt-input bt-textarea', maxlength: '2000', rows: '4', 'aria-label': `${p.name} (Entrée pour valider, Maj+Entrée pour aller à la ligne, Échap pour annuler)` });
+    area.value = typeof v === 'string' ? v : '';
+    let finished = false;
+    const save = () => {
+      if (finished) return;
+      finished = true;
+      const raw = area.value.replace(/\r\n?/g, '\n').trim();
+      const next = raw === '' ? null : raw;
+      if ((next ?? undefined) === v) done(); else commit(row, p, next);
+    };
+    area.addEventListener('keydown', (e) => {
+      if (e.isComposing) return;
+      if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); save(); }
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finished = true; done(); }
+    });
+    area.addEventListener('blur', save);
+    cell.classList.add('bt-editing');
+    cell.append(area);
+    area.focus();
+    area.select();
+  }
+
   // Une colonne calculée (formule, cumul) ne se modifie pas ; une relation vers une base illisible non plus.
   const editable = (p) => canWrite() && !READ_ONLY_TYPES.has(p.type) && (p.type !== 'relation' || p.config?.targetTitle != null);
   const LINK_TYPES = new Set(['url', 'email', 'phone']);
@@ -594,9 +633,10 @@ export function mountBase(el, { baseId, viewId = null, embedded = false, crumbsE
     }
     if (editable(p)) {
       const shownText = textOf(p, v);
-      const btn = h('button', { class: 'bt-cell-btn', 'data-prop': p.id, 'aria-label': shownText ? `${shownText} (modifier ${p.name})` : `Modifier ${p.name}`, onClick: () => editCell(td, row, p) }, content ?? h('span', { class: 'bt-placeholder' }, ' '));
+      const btn = h('button', { class: 'bt-cell-btn', 'data-prop': p.id, 'aria-label': shownText ? `${shownText} (modifier ${p.name})` : `Modifier ${p.name}`, title: p.type === 'text' && shownText ? shownText : null, onClick: () => editCell(td, row, p) }, content ?? h('span', { class: 'bt-placeholder' }, ' '));
       return wrap(td, btn);
     }
+    if (p.type === 'text' && typeof v === 'string' && v) td.title = v;
     return wrap(td, prefix ? h('span', { class: 'bt-tree-text' }, content ?? '') : content ?? '');
   }
 
@@ -778,17 +818,22 @@ export function mountBase(el, { baseId, viewId = null, embedded = false, crumbsE
   }
 
   function propertyMenu(anchor, p) {
-    const c = config();
+    const c = /** @type {any} */ (config());
     const sorted = c.sort.find((s) => s.propertyId === p.id);
     const sortBy = (dir) => setConfig({ ...c, sort: [{ propertyId: p.id, dir }, ...c.sort.filter((s) => s.propertyId !== p.id)].slice(0, 3) });
     const sorts = [
       { label: 'Trier de A à Z', icon: 'chevrons', checked: sorted?.dir === 'asc', onClick: () => sortBy('asc') },
       { label: 'Trier de Z à A', icon: 'chevrons', checked: sorted?.dir === 'desc', onClick: () => sortBy('desc') },
     ];
-    // Bloc intégré : les colonnes se gèrent en pleine page, seul le tri est proposé ici.
-    if (embedded) { openMenu(anchor, sorts); return; }
+    const layout = [
+      { label: 'Retour à la ligne', icon: 'edit', checked: !!c.wrap?.includes(p.id), onClick: () => toggleWrap(p) },
+      c.widths?.[p.id] && { label: 'Largeur par défaut', icon: 'width', onClick: () => setWidth(p, null) },
+    ];
+    // Bloc intégré : les colonnes se gèrent en pleine page, seuls le tri et l'affichage sont proposés ici.
+    if (embedded) { openMenu(anchor, [...sorts, ...layout]); return; }
     openMenu(anchor, [
       ...sorts,
+      ...layout,
       { label: 'Masquer la colonne', icon: 'eye', onClick: () => setConfig({ ...c, hidden: [...c.hidden, p.id] }) },
       canWrite() && { sep: true },
       canWrite() && { label: p.type === 'rollup' ? 'Renommer, modifier le calcul' : p.type === 'unique_id' ? 'Renommer, modifier le préfixe' : ['select', 'multi_select', 'status'].includes(p.type) ? 'Renommer, modifier les options' : p.type === 'formula' ? 'Renommer, modifier la formule' : 'Renommer', icon: 'pencil', onClick: () => openPropertyDialog(p) },
@@ -1182,8 +1227,83 @@ export function mountBase(el, { baseId, viewId = null, embedded = false, crumbsE
     if (el.firstElementChild) overflowObs?.observe(el.firstElementChild);
     paintOverflow(el);
   }
-  /** Téléchargement depuis le menu « Plus » (même lien que le bouton CSV). */
+  /** Écran étroit : mêmes conditions que la règle CSS qui masque les boutons de la barre d'outils. */
+  const narrow = () => window.matchMedia('(max-width: 640px)').matches;
+  /** Téléchargement depuis le menu « Plus ». */
   const download = (href) => { const a = h('a', { href, download: '', hidden: true }); document.body.append(a); a.click(); a.remove(); };
+
+  // ---- Largeur des colonnes et retour à la ligne (tableau, par vue) ----
+  /**
+   * Largeur réglée d'une colonne, appliquée par propriété DOM (CSSOM : permis par la CSP, aucun attribut style écrit).
+   * @param {HTMLElement} cell @param {any} p @param {any} c
+   */
+  function colLayout(cell, p, c) {
+    const w = c.widths?.[p.id];
+    if (w) { cell.style.width = `${w}px`; cell.style.minWidth = `${w}px`; cell.style.maxWidth = `${w}px`; }
+    if (c.wrap?.includes(p.id)) cell.classList.add('bt-wrapped');
+    return cell;
+  }
+  const colWidth = (th) => Math.round(th.getBoundingClientRect().width);
+  const setValueNow = (r, w) => { r.setAttribute('aria-valuenow', String(w)); r.setAttribute('aria-valuetext', `${w} pixels`); };
+  const clampW = (w) => Math.min(MAX_COL_W, Math.max(MIN_COL_W, Math.round(w)));
+  function setWidth(p, w) {
+    const c = /** @type {any} */ (config());
+    const widths = { ...(c.widths ?? {}) };
+    if (w == null) delete widths[p.id]; else widths[p.id] = clampW(w);
+    const { widths: _old, ...rest } = c;
+    setConfig(Object.keys(widths).length ? { ...rest, widths } : rest);
+  }
+  function toggleWrap(p) {
+    const c = /** @type {any} */ (config());
+    const wrap = c.wrap?.includes(p.id) ? c.wrap.filter((x) => x !== p.id) : [...(c.wrap ?? []), p.id];
+    const { wrap: _old, ...rest } = c;
+    setConfig(wrap.length ? { ...rest, wrap } : rest);
+  }
+  /** Poignée sur le bord droit de l'en-tête : glisser (souris, doigt) ou flèches gauche et droite (Maj : pas plus grand). */
+  /** @param {any} p */
+  function resizeHandle(p) {
+    const handle = h('span', {
+      class: 'bt-resize', role: 'separator', tabindex: '0', 'aria-orientation': 'vertical', 'data-focus-key': `resize-${p.id}`,
+      'aria-label': `Largeur de la colonne ${p.name}`, 'aria-valuemin': String(MIN_COL_W), 'aria-valuemax': String(MAX_COL_W),
+      title: 'Glisser pour changer la largeur, double-clic pour revenir à la largeur par défaut',
+    });
+    handle.addEventListener('keydown', (e) => {
+      const th = /** @type {HTMLElement} */ (handle.closest('th'));
+      const step = e.shiftKey ? COL_STEP * 5 : COL_STEP;
+      if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') { e.preventDefault(); setWidth(p, colWidth(th) + (e.key === 'ArrowRight' ? step : -step)); }
+      else if (e.key === 'Home') { e.preventDefault(); setWidth(p, null); }
+    });
+    handle.addEventListener('dblclick', () => setWidth(p, null));
+    handle.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      const th = /** @type {HTMLTableCellElement} */ (handle.closest('th'));
+      const index = th.cellIndex;
+      const start = e.clientX;
+      const from = colWidth(th);
+      let w = from;
+      handle.setPointerCapture(e.pointerId);
+      handle.classList.add('active');
+      // Pendant le glissement : largeur appliquée en direct à l'en-tête et aux cellules de la colonne, enregistrée au lâcher.
+      const cells = () => [th, ...[...(th.closest('table')?.tBodies[0]?.rows ?? [])].map((r) => /** @type {HTMLElement} */ (r.cells[index])).filter(Boolean)];
+      const move = (ev) => {
+        w = clampW(from + ev.clientX - start);
+        for (const cell of cells()) { cell.style.width = `${w}px`; cell.style.minWidth = `${w}px`; cell.style.maxWidth = `${w}px`; }
+        setValueNow(handle, w);
+      };
+      const up = () => {
+        handle.removeEventListener('pointermove', move);
+        handle.removeEventListener('pointerup', up);
+        handle.removeEventListener('pointercancel', up);
+        handle.classList.remove('active');
+        if (w !== from) setWidth(p, w);
+      };
+      handle.addEventListener('pointermove', move);
+      handle.addEventListener('pointerup', up);
+      handle.addEventListener('pointercancel', up);
+    });
+    return handle;
+  }
 
   // ---- Rendu ----
   /** Kanban (voir board.js) avec l'état et les actions de cette vue. */
@@ -1217,10 +1337,11 @@ export function mountBase(el, { baseId, viewId = null, embedded = false, crumbsE
     const subitems = !!data.settings?.subitems;
     const deps = !!data.settings?.dependencies;
     const head = h('thead', null, h('tr', null,
-      cols.map((p) => h('th', { scope: 'col', class: `bt-th bt-t-${p.type}` },
+      cols.map((p) => colLayout(h('th', { scope: 'col', class: `bt-th bt-t-${p.type}` },
         h('button', { class: 'bt-th-btn', title: `${p.name} (${TYPE_LABELS[p.type]})`, onClick: (e) => propertyMenu(e.currentTarget, p) },
           h('span', { class: 'bt-th-name' }, p.name),
-          c.sort.some((s) => s.propertyId === p.id) && h('span', { class: 'bt-sort', 'aria-hidden': 'true' }, c.sort.find((s) => s.propertyId === p.id).dir === 'asc' ? '↑' : '↓')))),
+          c.sort.some((s) => s.propertyId === p.id) && h('span', { class: 'bt-sort', 'aria-hidden': 'true' }, c.sort.find((s) => s.propertyId === p.id).dir === 'asc' ? '↑' : '↓')),
+        c.type === 'table' && resizeHandle(p)), p, c)),
       deps && h('th', { scope: 'col', class: 'bt-th bt-t-blocked' }, h('span', { class: 'bt-th-btn' }, h('span', { class: 'bt-th-name' }, 'Bloqué par'))),
       rowButtons().length > 0 && h('th', { scope: 'col', class: 'bt-th bt-t-buttons' }, h('span', { class: 'bt-th-btn' }, h('span', { class: 'bt-th-name' }, 'Boutons'))),
       canWrite() && !embedded && h('th', { scope: 'col', class: 'bt-th bt-add-col' }, h('button', {
@@ -1247,7 +1368,7 @@ export function mountBase(el, { baseId, viewId = null, embedded = false, crumbsE
     };
     const shownRows = lines.slice(0, shown);
     const tbody = h('tbody', null, shownRows.map((l) => h('tr', { 'data-row': l.row.id },
-      cols.map((p, i) => (i === 0 ? withOpen(cellEl(l.row, p, treePrefix(l)), l.row) : cellEl(l.row, p))),
+      cols.map((p, i) => colLayout(i === 0 ? withOpen(cellEl(l.row, p, treePrefix(l)), l.row) : cellEl(l.row, p), p, c)),
       deps && blockedCell(l.row),
       rowButtons().length > 0 && h('td', { class: 'bt-cell bt-t-buttons' }, buttonsEl(l.row)),
       canWrite() && h('td', { class: 'bt-cell bt-row-more' }, h('button', {
@@ -1294,9 +1415,9 @@ export function mountBase(el, { baseId, viewId = null, embedded = false, crumbsE
         viewEl,
         rows.length === 0 && c.type !== 'chart' && h('p', { class: 'muted bt-empty' }, data.rows.length ? 'Aucune ligne ne correspond aux filtres.' : 'Aucune ligne pour le moment.'),
         h('div', { class: 'bt-foot bb-foot' },
-          c.type === 'table' && lines.length > shown
-            ? h('button', { class: 'btn btn-ghost btn-sm', onClick: () => { shown += pageSize; render(); } }, `Afficher plus (${shown} sur ${lines.length})`)
-            : h('span'),
+          h('div', { class: 'bb-foot-actions' },
+            c.type === 'table' && lines.length > shown && h('button', { class: 'btn btn-ghost btn-sm', onClick: () => { shown += pageSize; render(); } }, `Afficher plus (${shown} sur ${lines.length})`),
+            canWrite() && c.type === 'table' && h('button', { class: 'btn btn-ghost btn-sm bt-bottom-add', disabled: data.rows.length >= data.limits.rows, onClick: () => addRow() }, icon('plus', 14), 'Nouvelle ligne')),
           h('span', { class: 'muted' }, `${data.rows.length} ${data.rows.length > 1 ? 'lignes' : 'ligne'}${rows.length !== data.rows.length ? `, ${rows.length} affichées` : ''}`)),
       ].filter(Boolean));
     } else {
@@ -1316,13 +1437,14 @@ export function mountBase(el, { baseId, viewId = null, embedded = false, crumbsE
       }
       const shownEl = scrollEl ? h('div', { class: 'bt-frame' }, scrollEl) : mainEl;
 
-      // Actions secondaires : boutons sur grand écran, menu « Plus » sur téléphone (mêmes actions, voir le CSS).
+      // Filtrer, Trier (et les cartes du Kanban) : boutons sur grand écran ; le reste dans le menu « Plus », qui reprend tout
+      // sur téléphone (les boutons y sont masqués, voir le CSS).
       const cardIds = /** @type {any} */ (c).cardFields;
       const secondary = [
-        (c.type !== 'chart' || canWrite()) && { label: `Filtrer${filtersOn ? ` (${filtersOn})` : ''}`, active: !!filtersOn, run: (a) => filterPopover(a) },
-        c.type !== 'chart' && { label: `Trier${c.sort.length ? ` (${c.sort.length})` : ''}`, active: !!c.sort.length, run: (a) => sortPopover(a) },
+        (c.type !== 'chart' || canWrite()) && { primary: true, label: `Filtrer${filtersOn ? ` (${filtersOn})` : ''}`, active: !!filtersOn, run: (a) => filterPopover(a) },
+        c.type !== 'chart' && { primary: true, label: `Trier${c.sort.length ? ` (${c.sort.length})` : ''}`, active: !!c.sort.length, run: (a) => sortPopover(a) },
         c.type !== 'timeline' && c.type !== 'calendar' && c.type !== 'chart' && { label: `Colonnes${c.hidden.length ? ` (${props().length - c.hidden.length}/${props().length})` : ''}`, active: !!c.hidden.length, run: (a) => columnsPopover(a) },
-        c.type === 'kanban' && { label: `Propriétés des cartes${Array.isArray(cardIds) ? ` (${cardIds.length})` : ''}`, active: Array.isArray(cardIds), title: 'Colonnes montrées sur les cartes', run: (a) => cardFieldsPopover(a, viewCtx) },
+        c.type === 'kanban' && { primary: true, label: `Propriétés des cartes${Array.isArray(cardIds) ? ` (${cardIds.length})` : ''}`, active: Array.isArray(cardIds), title: 'Colonnes montrées sur les cartes', run: (a) => cardFieldsPopover(a, viewCtx) },
         { label: 'CSV', menuLabel: 'Exporter en CSV', icon: 'download', href: `/api/v3/bases/${id}/export` },
         canWrite() && { label: 'Automatisations', icon: 'wand', title: 'Automatisations et boutons de ligne', run: () => openAutomations({ baseId: id, title: store.page(id)?.title ?? data.page.title, properties: props(), onChange: () => load(true) }) },
         canWrite() && { label: 'Formulaires', icon: 'file', title: 'Formulaires publics qui ajoutent des lignes', run: () => openForms({ baseId: id, title: store.page(id)?.title ?? data.page.title, properties: props() }) },
@@ -1333,7 +1455,7 @@ export function mountBase(el, { baseId, viewId = null, embedded = false, crumbsE
         : h('button', { class: `btn btn-ghost btn-sm bt-sec${d.active ? ' active' : ''}`, 'aria-label': d.ariaLabel ?? null, title: d.title ?? null, onClick: (e) => d.run(e.currentTarget) }, d.icon && icon(d.icon, 14), d.label));
       const moreBtn = h('button', {
         class: 'btn btn-ghost btn-sm bt-more', 'aria-label': 'Plus d’actions', 'aria-haspopup': 'menu',
-        onClick: () => openMenu(moreBtn, secondary.map((d) => ({
+        onClick: () => openMenu(moreBtn, secondary.filter((d) => !d.primary || narrow()).map((d) => ({
           label: d.menuLabel ?? d.label, icon: d.icon ?? null, checked: d.active ? true : null,
           onClick: () => { if (d.href) download(d.href); else d.run(moreBtn); },
         }))),
@@ -1349,7 +1471,7 @@ export function mountBase(el, { baseId, viewId = null, embedded = false, crumbsE
           viewTabs(),
           h('div', { class: 'bt-tools' },
             c.type === 'kanban' && groupSelect(viewCtx),
-            secondary.map(secondaryEl),
+            secondary.filter((d) => d.primary).map(secondaryEl),
             secondary.length > 0 && moreBtn,
             topAdd)),
         shownEl,
@@ -1364,6 +1486,8 @@ export function mountBase(el, { baseId, viewId = null, embedded = false, crumbsE
       ].filter(Boolean));
     }
     watchOverflow(scrollEl);
+    // Poignées de largeur : valeur annoncée = largeur affichée (mesurée une fois le tableau en place).
+    for (const r of body.querySelectorAll('.bt-resize')) { const th = r.closest('th'); if (th) setValueNow(r, colWidth(th)); }
     // Panneau latéral ouvert : redessiné avec les données à jour ; le focus y revient si la saisie venait de lui.
     const panelFocus = pendingFocus?.inPanel ? pendingFocus : null;
     paintPanel();
