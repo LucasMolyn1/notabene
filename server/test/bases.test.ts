@@ -968,3 +968,71 @@ describe('lecture paginée des lignes', () => {
     expect((await call(await login('ed2@example.com'), 'GET', `/api/v3/bases/${id}/rows?limit=10`)).statusCode).toBe(404);
   });
 });
+
+describe('ordre manuel (after)', () => {
+  const ordre = async (s: S, base: string) => (await get(s, base)).rows.map((r) => r.id);
+  const ajout = async (s: S, base: string, a: string, nom: string) =>
+    ((await call(s, 'POST', `/api/v3/bases/${base}/rows`, { values: { [a]: nom } })).json() as { id: string }).id;
+
+  it('déplace en tête, après une ligne, en fin ; positions calculées serveur ; pagination cohérente', async () => {
+    const ed = await login('ed1@example.com');
+    const b = await newBase(ed);
+    const a = b.properties[0]!.id;
+    const [r1, r2, r3, r4] = [await ajout(ed, b.page.id, a, '1'), await ajout(ed, b.page.id, a, '2'), await ajout(ed, b.page.id, a, '3'), await ajout(ed, b.page.id, a, '4')];
+    const avant = (await get(ed, b.page.id)).rows.find((r) => r.id === r3) as unknown as { updatedAt: number };
+    const res = await call(ed, 'PATCH', `/api/v3/bases/${b.page.id}/rows/${r3}`, { after: null });
+    expect(res.statusCode).toBe(200);
+    expect(await ordre(ed, b.page.id)).toEqual([r3, r1, r2, r4]);
+    // Déplacement seul : la date de modification ne bouge pas.
+    expect((res.json() as { updatedAt: number }).updatedAt).toBe(avant.updatedAt);
+    await call(ed, 'PATCH', `/api/v3/bases/${b.page.id}/rows/${r3}`, { after: r4 });
+    expect(await ordre(ed, b.page.id)).toEqual([r1, r2, r4, r3]);
+    await call(ed, 'PATCH', `/api/v3/bases/${b.page.id}/rows/${r1}`, { after: r2 });
+    expect(await ordre(ed, b.page.id)).toEqual([r2, r1, r4, r3]);
+    // Un nombre fourni par le client est ignoré (champ inconnu).
+    await call(ed, 'PATCH', `/api/v3/bases/${b.page.id}/rows/${r3}`, { position: -5 });
+    expect(await ordre(ed, b.page.id)).toEqual([r2, r1, r4, r3]);
+    const vus: string[] = [];
+    let cursor: string | null = null;
+    do {
+      const body = (await call(ed, 'GET', `/api/v3/bases/${b.page.id}/rows?limit=1${cursor ? `&cursor=${cursor}` : ''}`)).json() as { items: { id: string }[]; nextCursor: string | null };
+      vus.push(...body.items.map((r) => r.id));
+      cursor = body.nextCursor;
+    } while (cursor);
+    expect(vus).toEqual([r2, r1, r4, r3]);
+  });
+
+  it('refuse soi-même, une ligne d’une autre base, une ligne inconnue ; lecteur refusé', async () => {
+    const ed = await login('ed1@example.com');
+    const b = await newBase(ed);
+    const c = await newBase(ed, 'Autre');
+    const a = b.properties[0]!.id;
+    const r1 = await ajout(ed, b.page.id, a, '1');
+    const r2 = await ajout(ed, b.page.id, a, '2');
+    const ailleurs = await ajout(ed, c.page.id, c.properties[0]!.id, 'x');
+    expect((await call(ed, 'PATCH', `/api/v3/bases/${b.page.id}/rows/${r1}`, { after: r1 })).statusCode).toBe(400);
+    expect((await call(ed, 'PATCH', `/api/v3/bases/${b.page.id}/rows/${r1}`, { after: ailleurs })).statusCode).toBe(400);
+    expect((await call(ed, 'PATCH', `/api/v3/bases/${b.page.id}/rows/${ailleurs}`, { after: r1 })).statusCode).toBe(404);
+    expect((await call(ed, 'PATCH', `/api/v3/bases/${b.page.id}/rows/${r1}`, { after: 'inconnue' })).statusCode).toBe(400);
+    const rd = await login('rd@example.com');
+    expect([403, 404]).toContain((await call(rd, 'PATCH', `/api/v3/bases/${b.page.id}/rows/${r2}`, { after: null })).statusCode);
+    expect(await ordre(ed, b.page.id)).toEqual([r1, r2]);
+  });
+
+  it('after et values ensemble ; sous-élément : ordre entre sœurs, parent inchangé ; un refus n’écrit rien', async () => {
+    const ed = await login('ed1@example.com');
+    const b = await newBase(ed);
+    const a = b.properties[0]!.id;
+    const p = await ajout(ed, b.page.id, a, 'P');
+    const e1 = await ajout(ed, b.page.id, a, 'e1');
+    const e2 = await ajout(ed, b.page.id, a, 'e2');
+    for (const e of [e1, e2]) await call(ed, 'PATCH', `/api/v3/bases/${b.page.id}/rows/${e}`, { parentId: p });
+    const res = await call(ed, 'PATCH', `/api/v3/bases/${b.page.id}/rows/${e2}`, { after: p, values: { [a]: 'e2 bis' } });
+    expect(res.statusCode).toBe(200);
+    const rows = (await get(ed, b.page.id)).rows as unknown as { id: string; parentId: string | null; values: Record<string, unknown> }[];
+    expect(rows.map((r) => r.id)).toEqual([p, e2, e1]);
+    expect(rows.find((r) => r.id === e2)).toMatchObject({ parentId: p, values: { [a]: 'e2 bis' } });
+    expect((await call(ed, 'PATCH', `/api/v3/bases/${b.page.id}/rows/${e1}`, { after: e1, values: { [a]: 'non' } })).statusCode).toBe(400);
+    expect((await get(ed, b.page.id)).rows.find((r) => r.id === e1)!.values).toEqual({ [a]: 'e1' });
+  });
+});
