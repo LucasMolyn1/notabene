@@ -333,6 +333,17 @@ async function formBody(call: Call, id: string, f: FormArgs) {
   return { ...f, questions: f.questions.map(({ property, ...q }) => ({ propertyId: findProp(props, property).id, ...q })) };
 }
 
+/** Droits vérifiés avant tout téléchargement : écriture sur l'espace (rôle edit ou full), page parente de cet espace. */
+async function assertImportTarget(call: Call, spaceId: string, parentId?: string) {
+  const space = (JSON.parse(ok(await call('GET', '/api/v3/spaces'))) as { id: string; role: string | null }[]).find((x) => x.id === spaceId);
+  if (!space || (space.role !== 'edit' && space.role !== 'full')) throw new Error('Espace introuvable ou sans droit d’écriture');
+  if (parentId) {
+    const parent = JSON.parse(ok(await call('GET', `/api/v3/pages/${parentId}`))) as { spaceId: string; kind?: string };
+    if (parent.spaceId !== spaceId || parent.kind === 'base') throw new Error('Page parente introuvable dans cet espace');
+    if ((JSON.parse(ok(await call('GET', `/api/v3/pages/${parentId}/permissions`))) as { yourLevel: string }).yourLevel !== 'write') throw new Error('Page parente en lecture seule');
+  }
+}
+
 // ---------- Fichiers envoyés par le connecteur : contenu en base64, ou adresse https téléchargée par le serveur ----------
 const MAX_INLINE_BYTES = 8 * 1024 * 1024; // le corps d'une requête MCP est limité à 12 Mo (base64 : +33 %)
 const MAX_REMOTE_BYTES = 25 * 1024 * 1024;
@@ -685,7 +696,7 @@ const TOOLS: Tool[] = [
     run: async (a: { id: string; name: string }, call) => ok(await call('POST', `/api/v3/pages/${a.id}/labels`, { name: a.name })),
   },
   {
-    name: 'remove_label', description: 'Retire un libellé d’une page. Nécessite la portée write.', scope: 'write', readOnly: false,
+    name: 'remove_label', description: 'Retire un libellé d’une page. Nécessite la portée write.', scope: 'write', readOnly: false, destructive: true,
     schema: z.object({ id: idSchema, name: z.string().trim().min(1).max(80) }),
     run: async (a: { id: string; name: string }, call) => ok(await call('DELETE', `/api/v3/pages/${a.id}/labels/${encodeURIComponent(a.name)}`)),
   },
@@ -766,7 +777,7 @@ const TOOLS: Tool[] = [
       JSON.stringify((JSON.parse(ok(await call('GET', `/api/v3/pages/${a.id}/comments?limit=${a.limit}${a.resolved === undefined ? '' : `&resolved=${a.resolved}`}`))) as { items: unknown[] }).items),
   },
   {
-    name: 'add_comment', description: 'Commente une page, ou répond à un commentaire de premier niveau (parentId). anchorText : passage de la page que le commentaire désigne (premier niveau seulement). Les notifications habituelles sont envoyées. Nécessite la portée write.', scope: 'write', readOnly: false,
+    name: 'add_comment', description: 'Commente une page, ou répond à un commentaire de premier niveau (parentId). anchorText : passage de la page que le commentaire désigne (premier niveau seulement). Les notifications habituelles sont envoyées. Nécessite la portée write.', scope: 'write', readOnly: false, openWorld: true,
     schema: z.object({ id: idSchema, body: z.string().trim().min(1).max(5000), parentId: idSchema.optional(), anchorText: z.string().trim().min(1).max(200).optional() }),
     run: async (a: { id: string; body: string; parentId?: string; anchorText?: string }, call) =>
       ok(await call('POST', `/api/v3/pages/${a.id}/comments`, { body: a.body, ...(a.parentId ? { parentId: a.parentId } : {}), ...(a.anchorText ? { anchorText: a.anchorText } : {}) })),
@@ -986,7 +997,7 @@ const TOOLS: Tool[] = [
     run: async (a: { question: string }, call) => JSON.stringify(parseAsk(ok(await call('POST', '/api/v3/ai/ask', { question: a.question })))),
   },  // ---------- Espaces : réglages et membres (jeton administrateur portant la portée admin, comme l'API) ----------
   {
-    name: 'update_space', scope: 'admin', readOnly: false, idempotent: true,
+    name: 'update_space', scope: 'admin', readOnly: false, destructive: true, idempotent: true,
     description: 'Modifie un espace : nom, icône (mot-clé, ex. folder), description ; visibility (private ou public : lisible de tous les comptes) et sharing (partage public par lien permis) sont réservés aux administrateurs. Seuls les champs fournis changent. Réservé à un compte administrateur dont le jeton porte la portée admin (un gestionnaire d’espace passe par l’interface).',
     schema: z.object({
       id: idSchema, name: z.string().trim().min(1).max(80).optional(), icon: z.string().max(16).optional(), description: z.string().max(1000).optional(),
@@ -1011,7 +1022,7 @@ const TOOLS: Tool[] = [
     run: async (a: { id: string; query: string }, call) => ok(await call('GET', `/api/v3/spaces/${a.id}/member-candidates?q=${encodeURIComponent(a.query)}`)),
   },
   {
-    name: 'set_space_member', scope: 'admin', readOnly: false, idempotent: true,
+    name: 'set_space_member', scope: 'admin', readOnly: false, destructive: true, idempotent: true,
     description: 'Ajoute une personne (userId) ou un groupe (groupId) à un espace, ou change son rôle : view, edit ou full. L’accès de « Tout le monde » est réservé aux administrateurs. Change qui peut lire et écrire dans l’espace. Réservé à un compte administrateur dont le jeton porte la portée admin (un gestionnaire d’espace passe par l’interface).',
     schema: z.object({ id: idSchema, userId: idSchema.optional(), groupId: idSchema.optional(), role: z.enum(['view', 'edit', 'full']) })
       .refine((m) => (m.userId === undefined) !== (m.groupId === undefined), 'Une personne (userId) ou un groupe (groupId), pas les deux'),
@@ -1107,7 +1118,7 @@ const TOOLS: Tool[] = [
     },
   },
   {
-    name: 'update_automation', scope: 'write', readOnly: false, destructive: true, idempotent: true,
+    name: 'update_automation', scope: 'write', readOnly: false, openWorld: true, destructive: true, idempotent: true,
     description: `Renomme une automatisation ou la met en pause (portée write). Changer trigger ou actions (liste complète), ou la réactiver (enabled true), demande la portée automate ; vous en devenez l’auteur. Une automatisation à webhook ne se change que dans l’interface. ${AUTOMATION_FORMAT}`,
     schema: z.object({ id: idSchema, automationId: idSchema, name: z.string().trim().min(1).max(80).optional(), enabled: z.boolean().optional(), trigger: loose.optional(), actions: z.array(loose).min(1).max(MAX_ACTIONS).optional() }),
     run: async (a: { id: string; automationId: string; name?: string; enabled?: boolean; trigger?: object; actions?: object[] }, call) => {
@@ -1215,7 +1226,7 @@ const TOOLS: Tool[] = [
     },
   },
   {
-    name: 'remove_page_icon_image', scope: 'write', readOnly: false, idempotent: true,
+    name: 'remove_page_icon_image', scope: 'write', readOnly: false, destructive: true, idempotent: true,
     description: 'Retire l’icône image d’une page (elle n’a plus d’icône). Nécessite la portée write.',
     schema: z.object({ id: idSchema }),
     run: async (a: { id: string }, call) => { ok(await call('DELETE', `/api/v3/pages/${a.id}/icon-image`)); return JSON.stringify({ id: a.id, iconImage: null }); },
@@ -1235,20 +1246,56 @@ const TOOLS: Tool[] = [
     description: 'Importe un document Word (.docx) ou un PDF (texte seulement) comme une nouvelle page d’un espace (parentId : sous une page de cet espace). Fichier : contentBase64 (8 Mo au plus) ou url https (25 Mo au plus, téléchargée par le serveur). dryRun true (par défaut) simule et rend le rapport sans rien créer ; relancez avec dryRun false pour importer. Nécessite la portée write et le droit d’écrire dans l’espace.',
     schema: z.object({ spaceId: idSchema, parentId: idSchema.optional(), filename: z.string().trim().min(1).max(300).optional(), dryRun: z.boolean().default(true), ...fileIn }),
     run: async (a: { spaceId: string; parentId?: string; filename?: string; dryRun: boolean; contentBase64?: string; url?: string }, call, who) => {
-      // Droits vérifiés avant tout téléchargement : écriture sur l'espace (rôle edit ou full), page parente de cet espace.
-      const spaces = JSON.parse(ok(await call('GET', '/api/v3/spaces'))) as { id: string; role: string | null }[];
-      const space = spaces.find((x) => x.id === a.spaceId);
-      if (!space || (space.role !== 'edit' && space.role !== 'full')) throw new Error('Espace introuvable ou sans droit d’écriture');
-      if (a.parentId) {
-        const parent = JSON.parse(ok(await call('GET', `/api/v3/pages/${a.parentId}`))) as { spaceId: string; kind?: string };
-        if (parent.spaceId !== a.spaceId || parent.kind === 'base') throw new Error('Page parente introuvable dans cet espace');
-      }
+      await assertImportTarget(call, a.spaceId, a.parentId);
       const file = await fileBytes(a, a.url ? MAX_REMOTE_BYTES : MAX_INLINE_BYTES, who);
       // Type annoncé d'après la signature (la route revérifie sur les octets) : PDF, sinon archive .docx.
       const type = file.bytes.subarray(0, 5).toString('latin1') === '%PDF-' ? 'application/pdf' : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
       const name = (a.filename ?? file.name ?? (type === 'application/pdf' ? 'document.pdf' : 'document.docx')).slice(0, 300);
       const q = new URLSearchParams({ dryRun: String(a.dryRun), filename: name, ...(a.parentId ? { parentId: a.parentId } : {}) });
       return ok(await call('POST', `/api/v3/spaces/${a.spaceId}/import/document?${q}`, file.bytes, { 'content-type': type }));
+    },
+  },
+  {
+    name: 'import_notion', scope: 'write', readOnly: false,
+    description: 'Importe un export Notion (archive ZIP « Markdown & CSV ») dans un espace (parentId : sous une page). Fichier : contentBase64 (8 Mo au plus) ou url https (25 Mo au plus, téléchargée par le serveur). dryRun true (par défaut) simule et rend le rapport sans rien créer ; relancez avec dryRun false pour importer. Nécessite la portée write et le droit d’écrire dans l’espace. ' + UNTRUSTED,
+    schema: z.object({ spaceId: idSchema, parentId: idSchema.optional(), dryRun: z.boolean().default(true), ...fileIn }),
+    run: async (a: { spaceId: string; parentId?: string; dryRun: boolean; contentBase64?: string; url?: string }, call, who) => {
+      await assertImportTarget(call, a.spaceId, a.parentId);
+      const file = await fileBytes(a, a.url ? MAX_REMOTE_BYTES : MAX_INLINE_BYTES, who);
+      const q = new URLSearchParams({ dryRun: String(a.dryRun), ...(a.parentId ? { parentId: a.parentId } : {}) });
+      return ok(await call('POST', `/api/v3/spaces/${a.spaceId}/import/notion?${q}`, file.bytes, { 'content-type': 'application/zip' }));
+    },
+  },
+  {
+    name: 'create_template', scope: 'write', readOnly: false,
+    description: 'Enregistre une page comme modèle de son espace (lisible par tout l’espace, pièces jointes comprises). Page modifiable et sans restriction d’accès. Nécessite la portée write.',
+    schema: z.object({ pageId: idSchema, name: z.string().trim().min(1).max(80).optional() }),
+    run: async (a: { pageId: string; name?: string }, call) => ok(await call('POST', '/api/v3/templates', a)),
+  },
+  {
+    name: 'update_template', scope: 'write', readOnly: false, destructive: true, idempotent: true,
+    description: 'Renomme un modèle de page (auteur ou administrateur). Nécessite la portée write.',
+    schema: z.object({ id: idSchema, name: z.string().trim().min(1).max(80) }),
+    run: async (a: { id: string; name: string }, call) => ok(await call('PATCH', `/api/v3/templates/${a.id}`, { name: a.name })),
+  },
+  {
+    name: 'delete_template', scope: 'write', readOnly: false, destructive: true,
+    description: 'Supprime définitivement un modèle de page (auteur ou administrateur) ; les pages créées depuis ce modèle restent. Nécessite la portée write.',
+    schema: z.object({ id: idSchema }),
+    run: async (a: { id: string }, call) => { ok(await call('DELETE', `/api/v3/templates/${a.id}`)); return JSON.stringify({ deleted: a.id }); },
+  },
+  {
+    name: 'get_export_link', scope: 'read', readOnly: true,
+    description: 'Donne l’adresse de téléchargement ZIP d’une page (pageId ; subpages pour ses sous-pages) ou d’un espace (spaceId), en Markdown ou HTML. Le chemin est relatif à l’instance : la personne l’ouvre dans son navigateur, connectée. Rien n’est téléchargé par l’outil.',
+    schema: z.object({ pageId: idSchema.optional(), spaceId: idSchema.optional(), format: z.enum(['md', 'html']).default('md'), subpages: z.boolean().default(false) }),
+    run: async (a: { pageId?: string; spaceId?: string; format: 'md' | 'html'; subpages: boolean }, call) => {
+      if ((a.pageId === undefined) === (a.spaceId === undefined)) throw new Error('Fournissez pageId ou spaceId (un seul des deux)');
+      if (a.pageId) {
+        ok(await call('GET', `/api/v3/pages/${a.pageId}`));
+        return JSON.stringify({ path: `/api/v3/pages/${a.pageId}/export/zip?format=${a.format}&subpages=${a.subpages}` });
+      }
+      if (!(JSON.parse(ok(await call('GET', '/api/v3/spaces'))) as { id: string }[]).some((x) => x.id === a.spaceId)) throw new Error('Espace introuvable');
+      return JSON.stringify({ path: `/api/v3/spaces/${a.spaceId}/export/zip?format=${a.format}` });
     },
   },
   {

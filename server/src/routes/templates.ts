@@ -3,7 +3,7 @@
 // et seul son auteur ou un administrateur le renomme ou le supprime.
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { guard } from '../auth/context.js';
+import { type Auth, can, guard } from '../auth/context.js';
 import { clonerFor, loadWritablePage, readableSpaceIds, requireSpaceRole } from '../lib/access.js';
 import { audit } from '../lib/audit.js';
 import { BUILTIN_TEMPLATES, builtinTemplate } from '../lib/builtin-templates.js';
@@ -41,8 +41,9 @@ export default async function templateRoutes(app: FastifyInstance) {
     if (!row || !readableSpaceIds(db, req).includes(row.space_id)) throw new HttpError(404, 'Modèle introuvable');
     return row;
   };
-  const manageable = (req: { auth: { user: { id: string; role: string } } | null }, row: TemplateRow) => {
-    if (row.created_by !== req.auth?.user.id && req.auth?.user.role !== 'admin') throw new HttpError(403, 'Seul l’auteur du modèle ou un administrateur peut le modifier');
+  // Droit administrateur : rôle et portée (un jeton sans la portée admin ne touche qu'à ses propres modèles).
+  const manageable = (req: { auth: Auth | null }, row: TemplateRow) => {
+    if (row.created_by !== req.auth?.user.id && !can(req.auth, 'admin')) throw new HttpError(403, 'Seul l’auteur du modèle ou un administrateur peut le modifier');
   };
 
   app.get('/templates', {
