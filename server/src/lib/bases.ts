@@ -844,6 +844,10 @@ export function moveRow(db: DB, baseId: string, rowId: string, after: string | n
     if (after !== null) {
       const i = ids.indexOf(after);
       if (i < 0) throw new HttpError(400, 'Ligne de référence introuvable dans cette base');
+      // Sous-éléments actifs : on se place parmi ses lignes sœurs seulement.
+      const parentOf = db.prepare('SELECT parent_id FROM base_rows WHERE id = ?').pluck();
+      const subitems = db.prepare('SELECT subitems FROM base_settings WHERE base_id = ?').pluck().get(baseId);
+      if (subitems && parentOf.get(after) !== parentOf.get(rowId)) throw new HttpError(400, 'La ligne de référence n’a pas le même parent');
       to = i + 1;
     }
     ids.splice(to, 0, rowId);

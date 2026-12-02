@@ -258,7 +258,7 @@ export default async function baseRoutes(app: FastifyInstance) {
     const after = rowVals(page.id, id);
     const diff = new Set([...Object.keys(before), ...Object.keys(after)].filter((k) => JSON.stringify(before[k]) !== JSON.stringify(after[k])));
     if (diff.size) app.automations.rowWritten(page.id, id, diff, userId(req));
-    if (diff.size || shifted.length || b.after !== undefined) auditThrottled(db, req, 'base.row.update', page.id, [...diff], detail(page, { rowId: id }));
+    if (diff.size || shifted.length || b.after !== undefined) auditThrottled(db, req, 'base.row.update', page.id, [...diff], detail(page, { rowId: id, ...(b.after !== undefined ? { after: b.after } : {}) }));
     changed(req, page, indexedBy(page.id, b.values, shifted.length));
     changedOthers(req, ctx);
     const all = presentRows(ctx, propertiesOf(db, page.id), !!req.auth, [id, ...shifted]);
