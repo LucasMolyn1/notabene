@@ -85,6 +85,8 @@ Claude Desktop parle MCP en stdio : un petit lanceur relaie vers `https://votre-
 | `list_automations`, `list_automation_runs` | write | automatisations et dernières exécutions |
 | `update_automation`, `delete_automation`, `run_row_button` | write | renommer ou mettre en pause, supprimer, cliquer un bouton de ligne |
 | `list_forms`, `revoke_form_link`, `delete_form` | write | formulaires |
+| `create_automation`, `create_form`, `update_form`, `create_form_link` | automate | voir « Portée automate » |
+| `get_chart` | read | graphique calculé d'une vue |
 
 Colonnes désignées par leur nom, options par leur libellé (`{ "name", "color" }` pour une couleur). Les automatisations gardent le format de l'API (identifiants donnés par `get_base`).
 
@@ -125,12 +127,16 @@ Ce qui ne se résout pas (page introuvable ou illisible, base sans droit, vue in
 
 Le type est reconnu sur le contenu ; les quotas de pièces jointes de l'instance s'appliquent.
 
+## Portée « automate »
+
+Créer, modifier ou réactiver des automatisations (`create_automation`, `update_automation`) et des formulaires (`create_form`, `update_form`, `create_form_link`) demande un jeton portant la portée `automate` (case décochée par défaut), avec `write`, et non limité à des espaces. Ce qui est créé continue d'agir après l'expiration ou la révocation du jeton : relisez la liste (`list_automations`, `list_forms`) avant de le retirer.
+
 ## Réservé à la session web
 
 Par choix de sécurité, ces actions ne se font pas par jeton (ni donc par MCP) :
 
-- **automatisations** : créer, changer le déclencheur ou les actions, réactiver, voir ou renouveler le secret d'un webhook. Une automatisation tourne seule avec les droits de son auteur, même après l'expiration du jeton qui l'aurait créée ;
-- **formulaires** : créer, modifier, créer le lien public ;
+- **webhooks d'automatisation** : créer, modifier ou réactiver une automatisation à webhook, voir ou renouveler son secret ;
+- **formulaires sur une base à accès restreint** : la confirmation d'exposition ;
 - **partage public** d'une page ou d'un espace.
 
 Ne sont pas exposés non plus : administration (comptes, groupes, rôles), jetons d'API, authentification (SSO, TOTP), SCIM, webhooks d'instance, réglages de l'instance, journal d'audit.

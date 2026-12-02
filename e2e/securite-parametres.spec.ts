@@ -111,7 +111,8 @@ test('clé d’API limitée à un espace : choix, garde-fous et affichage dans l
   // Une clé limitée ne peut pas administrer : la portée est décochée, désactivée, et l'explication s'affiche.
   await expect(adminScope).toBeDisabled();
   await expect(adminScope).not.toBeChecked();
-  await expect(page.getByText('Une clé limitée à des espaces ne peut pas administrer l’instance.')).toBeVisible();
+  await expect(page.getByText('Une clé limitée à des espaces ne peut ni administrer l’instance ni automatiser.')).toBeVisible();
+  await expect(page.getByRole('checkbox', { name: /Automatiser/ })).toBeDisabled();
   await page.getByRole('button', { name: 'Créer le jeton' }).click();
   await expect(page.getByRole('alert').filter({ hasText: 'Choisissez au moins un espace, ou « Tous mes espaces ».' })).toBeVisible();
 

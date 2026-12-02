@@ -13,7 +13,7 @@ export const MAX_TOKEN_SPACES = 50;
 
 const createBody = z.object({
   name: z.string().trim().min(1).max(80),
-  scopes: z.array(z.enum(ALL_SCOPES as [string, ...string[]])).min(1).max(4),
+  scopes: z.array(z.enum(ALL_SCOPES as [string, ...string[]])).min(1).max(ALL_SCOPES.length),
   expiresInDays: z.number().int().min(1).max(365).default(90),
   // Espaces autorisés : absent = tous les espaces de la personne ; un tableau vide est refusé (ambigu).
   spaceIds: z.array(idSchema).min(1).max(MAX_TOKEN_SPACES).optional(),
@@ -41,7 +41,7 @@ export default async function tokenRoutes(app: FastifyInstance) {
     const spaceIds = [...new Set(body.spaceIds ?? [])];
     if (spaceIds.length) {
       // Administrer l'instance déborde de tout espace : un jeton limité ne porte pas la portée « admin ».
-      if (scopes.includes('admin')) throw new HttpError(400, 'Un jeton limité à certains espaces ne peut pas porter la portée admin');
+      if (scopes.includes('admin') || scopes.includes('automate')) throw new HttpError(400, 'Un jeton limité à certains espaces ne peut porter ni la portée admin ni la portée automate');
       // Chaque espace doit exister et être lisible par la personne ; sinon introuvable (sans dire lequel existe).
       const readable = spaceRoles(db, auth);
       if (spaceIds.some((id) => !readable.has(id))) throw new HttpError(404, 'Espace introuvable');

@@ -846,6 +846,67 @@ describe('serveur MCP : modèles de ligne, automatisations et formulaires', () =
     expect((data(await tool(editor, 'list_automations', { id: b.id })) as { items: unknown[] }).items).toEqual([]);
   });
 
+  it('portée automate : automatisations et formulaires par MCP, sans webhook ni jeton limité', async () => {
+    const plain = await token('editor', ['read', 'write']);
+    const auto = await token('editor', ['read', 'write', 'automate']);
+    const names = async (h: Record<string, string>) => ((await call(h, rpc('tools/list'))).json().result.tools as { name: string }[]).map((t) => t.name);
+    const added = ['create_automation', 'create_form', 'update_form', 'create_form_link'];
+    expect(await names(auto)).toEqual(expect.arrayContaining(added));
+    for (const n of added) expect(await names(plain)).not.toContain(n);
+
+    const b = await base(auto);
+    const tache = b.properties.find((p) => p.name === 'Tâche')!.id;
+    const trigger = { type: 'row_added' };
+    const actions = [{ type: 'set_property', propertyId: tache, value: 'remplie' }];
+    const made = data(await tool(auto, 'create_automation', { id: b.id, name: 'Remplir', trigger, actions })) as { id: string };
+    await tool(auto, 'update_automation', { id: b.id, automationId: made.id, enabled: false });
+    expect(failed(await tool(plain, 'update_automation', { id: b.id, automationId: made.id, enabled: true }))).toBe(true);
+    expect(failed(await tool(plain, 'update_automation', { id: b.id, automationId: made.id, actions }))).toBe(true);
+    expect(failed(await tool(auto, 'update_automation', { id: b.id, automationId: made.id, enabled: true }))).toBe(false);
+    const hook = [{ type: 'webhook', url: 'https://exemple.org/x' }];
+    const refusedHook = await tool(auto, 'create_automation', { id: b.id, name: 'Sortie', trigger, actions: hook });
+    expect(failed(refusedHook)).toBe(true);
+    expect(refusedHook.result!.content[0]!.text).toMatch(/webhook/);
+    expect(failed(await tool(auto, 'update_automation', { id: b.id, automationId: made.id, actions: hook }))).toBe(true);
+
+    // Formulaire : colonnes désignées par leur nom ; refusé sans la portée, même en appelant l'API directement.
+    const url = `/api/v3/bases/${b.id}/forms`;
+    expect((await app.inject({ method: 'POST', url, headers: plain, payload: { title: 'X', questions: [{ propertyId: tache }] } })).statusCode).toBe(403);
+    expect((await app.inject({ method: 'POST', url, headers: auto, payload: { title: 'X', questions: [{ propertyId: tache }], confirmRestricted: true } })).statusCode).toBe(403);
+    const res = await tool(auto, 'create_form', { id: b.id, title: 'Demande', questions: [{ property: 'Tâche', required: true }] });
+    // Les formulaires peuvent être coupés sur l'instance de test : le refus vient alors du réglage, pas de la portée.
+    if (failed(res)) expect(res.result!.content[0]!.text).toMatch(/activés|désactivés/);
+    else {
+      const form = data(res) as { id: string };
+      expect(failed(await tool(auto, 'update_form', { id: b.id, formId: form.id, title: 'Demande 2' }))).toBe(false);
+      expect((data(await tool(auto, 'create_form_link', { id: b.id, formId: form.id })) as { url: string }).url).toContain('/form/');
+    }
+
+    // Jeton limité à des espaces : refusé malgré la portée.
+    const space = (db.prepare("SELECT space_id AS s FROM pages WHERE id = ?").get(b.id) as { s: string }).s;
+    const limited = await token('editor', ['read', 'write', 'automate'], [space]);
+    expect(failed(await tool(limited, 'create_automation', { id: b.id, name: 'Non', trigger, actions }))).toBe(true);
+    expect(failed(await tool(limited, 'create_form', { id: b.id, title: 'Non', questions: [{ property: 'Tâche' }] }))).toBe(true);
+
+    // Base à accès restreint : un jeton ne crée ni ne règle de formulaire.
+    const me = db.prepare('SELECT user_id AS id FROM api_tokens ORDER BY rowid DESC LIMIT 1 OFFSET 1').get() as { id: string };
+    const admin = await session('admin');
+    expect((await admin('PUT', `/api/v3/pages/${b.id}/permissions`, { entries: [{ userId: me.id, level: 'write' }] })).statusCode).toBe(200);
+    const restricted = await app.inject({ method: 'POST', url, headers: auto, payload: { title: 'X', questions: [{ propertyId: tache }] } });
+    expect(restricted.statusCode).toBe(403);
+    expect(restricted.body).toMatch(/restreint/);
+  });
+
+  it('groupes de statut et graphique calculé', async () => {
+    const editor = await token('editor', ['read', 'write']);
+    const b = await base(editor);
+    const prop = data(await tool(editor, 'add_property', { id: b.id, name: 'Étape', type: 'status', options: [{ name: 'A', group: 'done' }, 'B'] })) as { optionGroups: Record<string, string> };
+    expect(prop.optionGroups.A).toBe('done');
+    const view = data(await tool(editor, 'create_view', { id: b.id, name: 'Graphe', type: 'chart', groupBy: 'Étape' })) as { id: string };
+    expect(failed(await tool(editor, 'get_chart', { id: b.id, viewId: view.id }))).toBe(false);
+    expect(failed(await tool(editor, 'get_chart', { id: b.id, viewId: 'absente' }))).toBe(true);
+  });
+
   it('API : un jeton ne crée, ne modifie ni ne réactive une automatisation ; il peut la mettre en pause', async () => {
     const editor = await token('editor', ['read', 'write']);
     const web = await session('editor');
