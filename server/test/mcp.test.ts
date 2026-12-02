@@ -307,6 +307,14 @@ describe('serveur MCP : bases', () => {
     expect(failed(await tool(admin, 'update_row', { id: base, rowId: b, blockedBy: [a] }))).toBe(true); // dépendances désactivées
     await tool(admin, 'update_base_settings', { id: base, dependencies: true });
     expect(failed(await tool(admin, 'update_row', { id: base, rowId: b, blockedBy: [a] }))).toBe(false);
+    // Ordre manuel : after (null = en tête), ligne d'une autre base refusée.
+    const order = async () => (data(await tool(admin, 'query_rows', { id: base })) as { rows: { id: string }[] }).rows.map((r) => r.id);
+    await tool(admin, 'update_row', { id: base, rowId: b, after: null });
+    expect(await order()).toEqual([b, a]);
+    await tool(admin, 'update_row', { id: base, rowId: b, after: a });
+    expect(await order()).toEqual([a, b]);
+    expect(failed(await tool(admin, 'update_row', { id: base, rowId: b, after: foreign }))).toBe(true);
+    expect(failed(await tool(reader, 'update_row', { id: base, rowId: b, after: null }))).toBe(true);
   });
 
   it('liste, interroge (filtre, tri) et modifie des lignes par noms de colonnes et libellés d’options', async () => {

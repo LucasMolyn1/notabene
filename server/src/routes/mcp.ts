@@ -579,11 +579,12 @@ const TOOLS: Tool[] = [
       mode: z.enum(['append', 'replace']).default('append'),
       expectedVersion: z.number().int().min(1).nullable().optional(),
       ...rowLinks,
-    }).refine((v) => (v.values !== undefined && Object.keys(v.values).length > 0) || v.content !== undefined || v.parentRowId !== undefined || v.blockedBy !== undefined, { message: 'Rien à modifier : fournissez values, content, parentRowId ou blockedBy' })
+      after: idSchema.nullable().optional().describe('Ordre manuel : placer la ligne juste après celle-ci (même base) ; null : en tête'),
+    }).refine((v) => (v.values !== undefined && Object.keys(v.values).length > 0) || v.content !== undefined || v.parentRowId !== undefined || v.blockedBy !== undefined || v.after !== undefined, { message: 'Rien à modifier : fournissez values, content, parentRowId, blockedBy ou after' })
       .refine((v) => v.mode !== 'replace' || (v.content !== undefined && v.content.trim() !== '' && v.expectedVersion !== undefined), {
         message: 'Le mode replace exige un content non vide et expectedVersion (lisez la version avec get_row ; null si la ligne n’a pas de page)',
       }),
-    run: async (a: { parentRowId?: string | null; blockedBy?: string[]; id: string; rowId: string; values?: Record<string, unknown>; content?: string; mode: 'append' | 'replace'; expectedVersion?: number | null }, call) => {
+    run: async (a: { parentRowId?: string | null; blockedBy?: string[]; after?: string | null; id: string; rowId: string; values?: Record<string, unknown>; content?: string; mode: 'append' | 'replace'; expectedVersion?: number | null }, call) => {
       const b = await readBase(call, a.id);
       if (!b.rows.some((r) => r.id === a.rowId)) throw new Error('Ligne introuvable dans cette base');
       checkLinks(b, a);
@@ -603,7 +604,7 @@ const TOOLS: Tool[] = [
         added = md.doc.content;
       }
       let row: BaseRow | undefined;
-      const links = linksIn(a);
+      const links = { ...linksIn(a), ...(a.after !== undefined ? { after: a.after } : {}) };
       if ((a.values && Object.keys(a.values).length) || Object.keys(links).length) {
         row = (JSON.parse(ok(await call('PATCH', `/api/v3/bases/${a.id}/rows/${a.rowId}`, { values: valuesIn(b.properties, a.values ?? {}), ...links }))) as { row: BaseRow }).row;
       }
