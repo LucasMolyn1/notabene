@@ -135,7 +135,7 @@ test('Kanban intégré : glisser une carte et « Déplacer vers » au clavier, s
   await expect(lane(page, 'Terminé').getByText('Carte 2')).toBeVisible();
 
   // Changer d'onglet est local : le document de la page n'est pas modifié.
-  await block(page).getByRole('tab', { name: /Vue|Tableau$/ }).first().click();
+  await block(page).getByRole('tab', { name: /(Vue|Tableau$)/ }).first().click();
   await expect(block(page).locator('table.bt-table')).toBeVisible();
 
   await page.reload();
