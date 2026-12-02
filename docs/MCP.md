@@ -91,6 +91,9 @@ Claude Desktop parle MCP en stdio : un petit lanceur relaie vers `https://votre-
 | `get_page_permissions`, `get_verification`, `get_read_receipt` | read | restrictions (sans adresses e-mail), vérification, accusés |
 | `set_verification`, `remove_verification`, `request_read_receipt`, `remove_read_receipt` | write | demander ou retirer ; jamais attester |
 | `watch_page`, `favorite_page` | write | suivi et favoris |
+| `create_template`, `update_template`, `delete_template` | write | modèles de page |
+| `import_notion` | write | archive Notion ; simulation par défaut |
+| `get_export_link` | read | adresse du ZIP d'une page ou d'un espace, à ouvrir connecté |
 
 Colonnes désignées par leur nom, options par leur libellé (`{ "name", "color" }` pour une couleur). Les automatisations gardent le format de l'API (identifiants donnés par `get_base`).
 
@@ -142,7 +145,8 @@ Par choix de sécurité, ces actions ne se font pas par jeton (ni donc par MCP) 
 - **webhooks d'automatisation** : créer, modifier ou réactiver une automatisation à webhook, voir ou renouveler son secret ;
 - **formulaires anonymes** (création, bascule, modification, lien) et **formulaires sur une base à accès restreint** ;
 - **permissions d'une page** (lecture seule par MCP), **marquer une page vérifiée** et **« J'ai lu »** : non exposés par le MCP, car ils engagent la sécurité ou la personne ;
-- **partage public** d'une page ou d'un espace.
+- **partage public** d’une page ou d’un espace ;
+- **suppression définitive** d’une page ou d’un espace, corbeille vidée.
 
 Ne sont pas exposés non plus : administration (comptes, groupes, rôles), jetons d'API, authentification (SSO, TOTP), SCIM, webhooks d'instance, réglages de l'instance, journal d'audit.
 

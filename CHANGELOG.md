@@ -7,6 +7,7 @@ La version de référence est le champ `version` de `package.json` ; le premier 
 ## Non publié
 
 ### Ajouté
+- **MCP, modèles, import et export** : créer, renommer et supprimer un modèle de page ; importer un export Notion (simulation par défaut) ; obtenir le lien de téléchargement ZIP d'une page ou d'un espace.
 - **MCP, suivi des pages** : modifier et effacer un commentaire ; lire les restrictions d'une page ; demander ou retirer vérification et accusé de lecture ; suivre une page et la mettre en favori. Modifier les permissions, marquer « vérifiée » et « J'ai lu » ne sont pas exposés. Par l'API, un jeton en lecture seule ne modifie plus suivi ni favoris, et effacer le commentaire d'autrui exige la portée `admin`.
 - **Portée de jeton « automate »** (décochée par défaut) : permet à un jeton, donc au MCP, de créer, modifier et réactiver des automatisations et des formulaires et de créer leur lien. Nouveaux outils `create_automation`, `create_form`, `update_form`, `create_form_link`, et `get_chart` ; groupes de statut dans les options. Les webhooks, leur secret, les formulaires anonymes et ceux d'une base restreinte restent réservés à l'interface ; un jeton limité à des espaces est refusé.
 - **MCP, édition fine des pages** : `get_page_json` et `update_page_json` (document complet, version exigée), `edit_page_text` (remplacement exact d'un passage) et `insert_markdown` (au début ou après un titre).
