@@ -7,6 +7,7 @@ La version de référence est le champ `version` de `package.json` ; le premier 
 ## Non publié
 
 ### Ajouté
+- **Portée de jeton « automate »** (décochée par défaut) : permet à un jeton, donc au MCP, de créer, modifier et réactiver des automatisations et des formulaires et de créer leur lien. Nouveaux outils `create_automation`, `create_form`, `update_form`, `create_form_link`, et `get_chart` ; groupes de statut dans les options. Les webhooks, leur secret, les formulaires anonymes et ceux d'une base restreinte restent réservés à l'interface ; un jeton limité à des espaces est refusé.
 - **MCP, édition fine des pages** : `get_page_json` et `update_page_json` (document complet, version exigée), `edit_page_text` (remplacement exact d'un passage) et `insert_markdown` (au début ou après un titre).
 - **Ordre manuel des cartes et des lignes** : une carte du Kanban se dépose à une place précise (trait d'insertion), dans sa colonne ou une autre, en une seule requête ; une ligne du tableau se déplace avec sa poignée. Au clavier, « Monter » et « Descendre » dans le menu de la carte ou de la ligne. Sans effet quand la vue est triée. API : `PATCH /bases/:id/rows/:rowId` accepte `after` (ligne de la même base, ou `null` pour la tête) ; les positions sont recalculées par le serveur, sans déclencher les automatisations de modification de cellule.
 - **MCP, sous-éléments et dépendances** : `create_row` et `update_row` acceptent `parentRowId` et `blockedBy` ; `query_rows` les renvoie et filtre par `parent` ; `update_row` place une ligne avec `after`.

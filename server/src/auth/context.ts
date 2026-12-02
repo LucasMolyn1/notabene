@@ -5,8 +5,9 @@ import { HttpError } from '../lib/http.js';
 import { markDenied } from './denials.js';
 
 export type Role = 'admin' | 'editor' | 'reader';
-export type Scope = 'read' | 'write' | 'ai' | 'admin';
-export const ALL_SCOPES: Scope[] = ['read', 'write', 'ai', 'admin'];
+// `automate` : portée de jeton à cocher exprès pour créer ou modifier automatisations et formulaires (une session l'a d'office).
+export type Scope = 'read' | 'write' | 'ai' | 'admin' | 'automate';
+export const ALL_SCOPES: Scope[] = ['read', 'write', 'ai', 'admin', 'automate'];
 
 export interface AuthUser {
   id: string;
@@ -39,7 +40,7 @@ declare module 'fastify' {
 
 export function roleAllows(role: Role, scope: Scope): boolean {
   if (scope === 'read' || scope === 'ai') return true;
-  if (scope === 'write') return role === 'admin' || role === 'editor';
+  if (scope === 'write' || scope === 'automate') return role === 'admin' || role === 'editor';
   return role === 'admin';
 }
 

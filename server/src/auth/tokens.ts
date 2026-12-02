@@ -75,7 +75,7 @@ export function verifyApiToken(db: DB, token: string): Auth | null {
     : null;
   const scopes = (JSON.parse(row.scopes) as string[])
     .filter((s): s is Scope => (ALL_SCOPES as string[]).includes(s))
-    .filter((s) => !spaceIds || s !== 'admin');
+    .filter((s) => !spaceIds || (s !== 'admin' && s !== 'automate'));
   return {
     user: { id: row.user_id, name: row.name, email: row.email, role: row.role },
     via: 'token',
