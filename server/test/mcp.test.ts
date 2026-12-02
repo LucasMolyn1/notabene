@@ -681,6 +681,57 @@ describe('serveur MCP : parité avec l’ancien connecteur Python', () => {
     expect(failed(await tool(editor, 'get_page_json', { id: secret.id }))).toBe(true);
   });
 
+  it('commentaires, permissions en lecture, vérification, accusé de lecture, suivi et favoris', async () => {
+    const editor = await token('editor', ['read', 'write']);
+    const reader = await token('reader', ['read']);
+    const admin = await token('admin', ['read', 'write', 'admin']);
+    const page = data(await tool(editor, 'create_page', { spaceId: publicSpace(), title: 'Suivi MCP', text: 'x' })) as { id: string };
+    const id = page.id;
+    const c = data(await tool(editor, 'add_comment', { id, body: 'un' })) as { id: string };
+    expect(failed(await tool(editor, 'edit_comment', { id, commentId: c.id, body: 'deux' }))).toBe(false);
+    expect(failed(await tool(admin, 'edit_comment', { id, commentId: c.id, body: 'pas à moi' }))).toBe(true);
+    expect(text(await tool(editor, 'list_comments', { id }))).toContain('deux');
+    expect(failed(await tool(editor, 'delete_comment', { id, commentId: c.id }))).toBe(false);
+    expect(text(await tool(editor, 'list_comments', { id }))).not.toContain('deux');
+
+    const me = db.prepare('SELECT user_id AS id FROM api_tokens ORDER BY rowid DESC LIMIT 1 OFFSET 2').get() as { id: string };
+    await app.inject({ method: 'PUT', url: `/api/v3/pages/${id}/permissions`, headers: admin, payload: { entries: [{ userId: me.id, level: 'write' }] } });
+    expect(data(await tool(admin, 'get_page_permissions', { id }))).toMatchObject({ restricted: true });
+    expect(text(await tool(admin, 'get_page_permissions', { id }))).not.toContain('email');
+    expect(text(await tool(editor, 'get_page_permissions', { id }))).not.toContain('entries');
+    await app.inject({ method: 'PUT', url: `/api/v3/pages/${id}/permissions`, headers: admin, payload: { entries: [] } });
+
+    expect(failed(await tool(editor, 'set_verification', { id, verifierIds: [me.id], intervalDays: 30 }))).toBe(false);
+    expect(data(await tool(reader, 'get_verification', { id }))).toMatchObject({ configured: true });
+    expect(failed(await tool(editor, 'remove_verification', { id }))).toBe(false);
+    expect(failed(await tool(editor, 'request_read_receipt', { id }))).toBe(false);
+    expect(data(await tool(editor, 'get_read_receipt', { id }))).toMatchObject({ requested: true, readers: [] });
+    expect(failed(await tool(editor, 'remove_read_receipt', { id }))).toBe(false);
+    expect(data(await tool(editor, 'watch_page', { id, watching: false }))).toMatchObject({ watching: false });
+    expect(data(await tool(editor, 'watch_page', { id }))).toMatchObject({ watching: true });
+    expect(failed(await tool(editor, 'favorite_page', { id }))).toBe(false);
+    expect(failed(await tool(editor, 'favorite_page', { id, favorite: false }))).toBe(false);
+
+    // API : un jeton en lecture seule ne suit ni ne met en favori ; un administrateur sans la portée admin n'efface pas autrui.
+    for (const url of [`/api/v3/pages/${id}/watch`, `/api/v3/pages/${id}/favorite`]) {
+      expect((await app.inject({ method: 'PUT', url, headers: reader })).statusCode).toBe(403);
+      expect((await app.inject({ method: 'DELETE', url, headers: reader })).statusCode).toBe(403);
+    }
+    const other = data(await tool(editor, 'add_comment', { id, body: 'à garder' })) as { id: string };
+    expect(failed(await tool(await token('admin', ['read', 'write']), 'delete_comment', { id, commentId: other.id }))).toBe(true);
+    expect(failed(await tool(admin, 'delete_comment', { id, commentId: other.id }))).toBe(false);
+
+    // Jamais d'attestation ni de changement de permissions par outil ; lecteur sans écriture ; espace privé refusé.
+    const names = ((await call(admin, rpc('tools/list'))).json().result.tools as { name: string }[]).map((t) => t.name);
+    for (const n of ['verify_page', 'acknowledge_page', 'set_page_permissions']) expect(names).not.toContain(n);
+    const secret = (await app.inject({ method: 'POST', url: '/api/v3/pages', headers: admin, payload: { spaceId: privateSpace(), title: 'Secret suivi' } })).json() as { id: string };
+    for (const n of ['get_page_permissions', 'get_verification', 'get_read_receipt']) expect(failed(await tool(editor, n, { id: secret.id })), n).toBe(true);
+    for (const n of ['remove_verification', 'request_read_receipt', 'remove_read_receipt', 'watch_page', 'favorite_page']) {
+      expect((await tool(reader, n, { id })).error?.code, n).toBe(-32602);
+      expect(failed(await tool(editor, n, { id: secret.id })), n).toBe(true);
+    }
+  });
+
   it('create_space avec un jeton admin ; ask_docs signale une IA non configurée', async () => {
     const admin = await token('admin', ['read', 'write', 'admin', 'ai']);
     const made = data(await tool(admin, 'create_space', { name: 'Espace MCP', description: 'via MCP' })) as { id: string; name: string; visibility: string };

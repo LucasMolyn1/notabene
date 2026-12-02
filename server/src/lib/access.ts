@@ -110,6 +110,14 @@ export function refuseSpaceLimitedToken(req: FastifyRequest, message = 'Un jeton
   }
 }
 
+/** Écriture sur ses propres données (suivi, favoris), ouverte aux lecteurs connectés mais pas à un jeton sans la portée write. */
+export function refuseReadOnlyToken(req: FastifyRequest): void {
+  if (req.auth?.via === 'token' && !req.auth.scopes.has('write')) {
+    markDenied(req, 'scope');
+    throw new HttpError(403, 'Permission insuffisante');
+  }
+}
+
 /**
  * Créer ou modifier une automatisation ou un formulaire : depuis la session web, ou avec un jeton portant la portée « automate »
  * et non limité à des espaces (ce qui est créé continue d'agir après le jeton). Rend vrai si l'appelant est un jeton.
