@@ -1432,6 +1432,8 @@ tr:hover .bt-row-actions, .bt-row-actions:focus-within { opacity: 1; }
 .bt-opt { gap: 8px; align-items: center; }
 .bt-opt .input { flex: 1; }
 .bt-color { max-width: 110px; flex: none !important; }
+.bt-opt-group { max-width: 120px; flex: none !important; }
+@media (max-width: 480px) { .bt-opt { flex-wrap: wrap; } .bt-opt .input:not(.bt-color):not(.bt-opt-group) { flex-basis: calc(100% - 60px); } }
 .bt-opt-title { font-size: 12.5px; font-weight: 500; }
 @media (max-width: 640px) {
   .bt-title { font-size: 22px; }
@@ -1473,6 +1475,13 @@ tr:hover .bt-row-actions, .bt-row-actions:focus-within { opacity: 1; }
 .bt-card-field { font-size: 13px; overflow-wrap: anywhere; }
 .bt-card-menu { position: absolute; top: 4px; right: 4px; }
 .bt-lane-add { justify-content: flex-start; }
+.bt-lane-head[draggable='true'] { cursor: grab; }
+.bt-lane-head .bt-lane-menu { flex: none; }
+.bt-lane-head .bt-lane-menu:focus-visible { outline: 2px solid var(--accent); }
+.bt-lane.dragging { opacity: 0.5; }
+.bt-lane.lane-over { box-shadow: inset 3px 0 0 var(--accent); }
+.bt-lane-extra { flex: 0 0 200px; display: grid; gap: 6px; align-content: start; }
+.bt-lane-extra .btn { justify-content: flex-start; }
 .bt-group { width: auto; min-width: 150px; height: 30px; }
 @media (max-width: 640px) { .bt-lane { flex-basis: 84vw; } }
 

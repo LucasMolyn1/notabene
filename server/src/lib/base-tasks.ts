@@ -7,7 +7,7 @@
 import type { Auth } from '../auth/context.js';
 import type { DB } from '../db.js';
 import { settingsOf } from './base-project.js';
-import { type Option, propertiesOf, type Property } from './bases.js';
+import { propertiesOf, type Property, statusGroup } from './bases.js';
 import { filterReadable } from './page-acl.js';
 
 /** Bases parcourues au plus, tâches rendues au plus. */
@@ -20,20 +20,21 @@ const MAX_CANDIDATES = 1000;
 const path = (id: string | null | undefined) => (id ? `$."${id}"` : '$."-"');
 const isDate = (v: unknown): v is string => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(`${v}T00:00:00Z`));
 
-interface DoneRule { kind: 'status' | 'checkbox'; prop: Property; last: Option | null }
+interface DoneRule { kind: 'status' | 'checkbox'; prop: Property; done: string[] }
 
-/** Colonne qui dit « terminé » : première colonne Statut (dernière option), sinon première case à cocher. */
+/** Colonne qui dit « terminé » : première colonne Statut (options du groupe `done`), sinon première case à cocher. */
 function doneRule(props: Property[]): DoneRule | null {
   const status = props.find((p) => p.type === 'status');
-  if (status) return { kind: 'status', prop: status, last: status.options[status.options.length - 1] ?? null };
+  if (status) return { kind: 'status', prop: status, done: status.options.filter((_, i, all) => statusGroup(all, i) === 'done').map((o) => o.id) };
   const box = props.find((p) => p.type === 'checkbox');
-  return box ? { kind: 'checkbox', prop: box, last: null } : null;
+  return box ? { kind: 'checkbox', prop: box, done: [] } : null;
 }
 
 /** Condition SQL « terminé » et ses paramètres (une case cochée est stockée `true`, que json_extract rend 1). */
 function doneSql(rule: DoneRule | null): { sql: string; params: unknown[] } {
   if (!rule) return { sql: '0', params: [] };
-  if (rule.kind === 'status') return rule.last ? { sql: 'json_extract(vals, ?) IS ?', params: [path(rule.prop.id), rule.last.id] } : { sql: '0', params: [] };
+  // IFNULL : une cellule vide donne faux, jamais NULL.
+  if (rule.kind === 'status') return { sql: 'IFNULL(json_extract(vals, ?) IN (SELECT value FROM json_each(?)), 0)', params: [path(rule.prop.id), JSON.stringify(rule.done)] };
   // IS (et non =) : une case absente donne faux, jamais NULL (NOT NULL écarterait la ligne).
   return { sql: "json_type(vals, ?) IS 'true'", params: [path(rule.prop.id)] };
 }

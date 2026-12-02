@@ -689,6 +689,18 @@ describe('Kanban et bloc intégré', () => {
     expect(after.every((v) => v.config.type === 'table' && v.config.groupBy === undefined)).toBe(true);
   });
 
+  it('groupes de statut : déduits à la création, conservés, ajout en dernier non « terminé »', async () => {
+    const { ed, id, status, multi } = await board();
+    type P = { id: string; options: { id: string; name: string; color: string; group?: string }[] };
+    const opts = (status as unknown as P).options;
+    expect(opts.map((o) => o.group)).toEqual(['todo', 'doing', 'done']);
+    const url = `/api/v3/bases/${id}/properties/${status.id}`;
+    const patched = (await call(ed, 'PATCH', url, { options: [...opts.map(({ id: oid, name, color }) => ({ id: oid, name, color })), { name: 'Annulé' }] })).json() as P;
+    expect(patched.options.map((o) => o.group)).toEqual(['todo', 'doing', 'done', 'doing']);
+    expect((await call(ed, 'PATCH', url, { options: [{ name: 'x', group: 'fini' }] })).statusCode).toBe(400);
+    expect((await call(ed, 'PATCH', `/api/v3/bases/${id}/properties/${multi.id}`, { options: [{ name: 'a', group: 'done' }] })).statusCode).toBe(400);
+  });
+
   it('colonnes des cartes : Kanban seulement, colonnes de la base, sans doublon ; retirées avec la colonne, remappées à la duplication', async () => {
     const { ed, id, status, multi, txt } = await board();
     expect((await post(ed, id, { type: 'table', cardFields: [txt] })).statusCode).toBe(400);
@@ -705,6 +717,32 @@ describe('Kanban et bloc intégré', () => {
     expect((copy.views as V[]).find((v) => v.config.type === 'kanban')!.config.cardFields).toEqual([copyMulti.id, copy.properties[0]!.id]);
     expect((await call(ed, 'DELETE', `/api/v3/bases/${id}/properties/${multi.id}`)).statusCode).toBe(204);
     expect((await kanban()).config.cardFields).toEqual([txt]);
+  });
+
+  it('colonnes masquées : Kanban seulement, options de la colonne de rangement, sans doublon ; nettoyées, conservées à la duplication', async () => {
+    const { ed, id, status, txt } = await board();
+    type O = { id: string; name: string; color: string; group?: string };
+    const opts = (status as unknown as { options: O[] }).options;
+    const [a, b] = [opts[0]!.id, opts[1]!.id];
+    expect((await post(ed, id, { type: 'table', hiddenGroups: [a] })).statusCode).toBe(400);
+    expect((await post(ed, id, { type: 'kanban', groupBy: status.id, hiddenGroups: ['0123456789'] })).statusCode).toBe(400);
+    expect((await post(ed, id, { type: 'kanban', groupBy: status.id, hiddenGroups: [txt] })).statusCode).toBe(400);
+    expect((await post(ed, id, { type: 'kanban', groupBy: status.id, hiddenGroups: [a, a] })).statusCode).toBe(400);
+    expect((await post(ed, id, { type: 'kanban', groupBy: status.id, hiddenGroups: Array(102).fill('') })).statusCode).toBe(400);
+    expect((await post(ed, id, { type: 'kanban', groupBy: status.id, hiddenGroups: [a, b, ''] })).statusCode).toBe(201);
+    type V = { config: { type: string; hiddenGroups?: string[] } };
+    const kanban = () => get(ed, id).then((x) => (x.views as V[]).find((v) => v.config.type === 'kanban')!);
+    expect((await kanban()).config.hiddenGroups).toEqual([a, b, '']);
+    const dup = (await call(ed, 'POST', `/api/v3/pages/${id}/duplicate`)).json() as { id: string };
+    const copy = await get(ed, dup.id);
+    expect((copy.views as V[]).find((v) => v.config.type === 'kanban')!.config.hiddenGroups).toEqual([a, b, '']);
+    // Une option retirée de la colonne ne reste pas masquée.
+    const url = `/api/v3/bases/${id}/properties/${status.id}`;
+    expect((await call(ed, 'PATCH', url, { options: opts.filter((o) => o.id !== a) })).statusCode).toBe(200);
+    expect((await kanban()).config.hiddenGroups).toEqual([b, '']);
+    // Sans sa colonne de rangement, la vue redevient un tableau et perd ses colonnes masquées.
+    expect((await call(ed, 'DELETE', url)).statusCode).toBe(204);
+    expect((await get(ed, id)).views.every((v: V) => v.config.hiddenGroups === undefined)).toBe(true);
   });
 
   it('déplacer une carte, c’est modifier la cellule de rangement ; une option inconnue est refusée', async () => {

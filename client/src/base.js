@@ -9,7 +9,7 @@ import { pagePath } from './urls.js';
 import { closePopover, confirmModal, openMenu, openModal, openPopover, pageIcon, toast } from './ui.js';
 import {
   DATE_FILTER_TYPES, NO_TEMPLATE_TYPES, OPERATORS, READ_ONLY_TYPES, applyView, opKind, dayNum, descendantsOf, flattenTree, fmtDate, fmtRollup, fold, isDateCol, isoDay,
-  mailtoHref, rangeOf, safeEmail, safePhone, safeUrl, telHref, textOf, urlLabel,
+  OPTION_COLORS, STATUS_GROUPS, doneOptionIds, mailtoHref, optionGroup, rangeOf, safeEmail, safePhone, safeUrl, telHref, textOf, urlLabel,
 } from './base-model.js';
 import { SCALES, timelineEl } from './timeline.js';
 import { calendarEl } from './calendar.js';
@@ -39,7 +39,7 @@ const MAX_LINKS = 50;
 const MAX_BLOCKERS = 10;
 const PICK_SHOWN = 200;
 const plural = (n, one, many) => `${n} ${n > 1 ? many : one}`;
-const COLORS = { gray: 'Gris', red: 'Rouge', orange: 'Orange', yellow: 'Jaune', green: 'Vert', blue: 'Bleu', purple: 'Violet', pink: 'Rose' };
+const COLORS = OPTION_COLORS;
 // replaceChildren transforme null, false et les tableaux en texte : on aplatit et on écarte avant.
 const put = (el, ...parts) => el.replaceChildren(...parts.flat(Infinity).filter(Boolean));
 
@@ -116,7 +116,10 @@ export function mountBase(el, { baseId, viewId = null, embedded = false, crumbsE
     const group = c.groupBy && propById(c.groupBy);
     const board = c.type === 'kanban' && group && (group.type === 'select' || group.type === 'status');
     const cards = board && Array.isArray(c.cardFields) ? { cardFields: c.cardFields.filter(known).slice(0, MAX_CARD_FIELDS) } : {};
-    return { type: board ? 'kanban' : 'table', ...(board ? { groupBy: c.groupBy } : {}), ...cards, sort: c.sort.filter((x) => known(x.propertyId)), filters: c.filters.filter((x) => known(x.propertyId)), hidden: c.hidden.filter(known) };
+    // Colonnes masquées : options encore présentes de la colonne de rangement (ou « Sans valeur »), sans doublon.
+    const hiddenGroups = board && Array.isArray(c.hiddenGroups)
+      ? { hiddenGroups: [...new Set(c.hiddenGroups.filter((x) => x === '' || group.options.some((o) => o.id === x)))] } : {};
+    return { type: board ? 'kanban' : 'table', ...(board ? { groupBy: c.groupBy } : {}), ...cards, ...hiddenGroups, sort: c.sort.filter((x) => known(x.propertyId)), filters: c.filters.filter((x) => known(x.propertyId)), hidden: c.hidden.filter(known) };
   };
   const fail = (err) => toast(err?.message || 'Une erreur est survenue', { kind: 'error' });
 
@@ -700,7 +703,8 @@ export function mountBase(el, { baseId, viewId = null, embedded = false, crumbsE
       if (isRollup() && !rollupLoaded && relations.length) { rollupLoaded = true; loadTargetProps(true); }
     };
     const optionsHost = h('div', { class: 'bt-options' });
-    let opts = (existing?.options ?? []).map((o) => ({ ...o }));
+    // Groupes explicites dès l'ouverture : une ancienne base (sans groupe enregistré) garde ceux déduits de la place des options.
+    let opts = (existing?.options ?? []).map((o, i, all) => ({ ...o, ...(existing?.type === 'status' ? { group: optionGroup(all, i) } : {}) }));
     const hasOptions = () => ['select', 'multi_select', 'status'].includes(type.value);
     const isFormula = () => type.value === 'formula';
     const showFormula = () => { formulaBox.hidden = !isFormula(); };
@@ -715,12 +719,16 @@ export function mountBase(el, { baseId, viewId = null, embedded = false, crumbsE
         const c = h('select', { class: 'input bt-color', 'aria-label': `Couleur de l’option ${i + 1}` }, Object.entries(COLORS).map(([k, l]) => h('option', { value: k }, l)));
         c.value = o.color;
         c.addEventListener('change', () => { o.color = c.value; });
-        optionsHost.append(h('div', { class: 'row bt-opt' }, h('span', { class: `bt-dot c-${o.color}` }), n, c,
+        // Statut : groupe de l'option (le groupe « Terminé » compte pour la progression et les tâches).
+        const g = type.value === 'status' && h('select', { class: 'input bt-opt-group', 'aria-label': `Groupe de l’option ${i + 1}` },
+          Object.entries(STATUS_GROUPS).map(([k, l]) => h('option', { value: k }, l)));
+        if (g) { if (!STATUS_GROUPS[o.group]) o.group = i === opts.length - 1 ? 'done' : i === 0 ? 'todo' : 'doing'; g.value = o.group; g.addEventListener('change', () => { o.group = g.value; }); }
+        optionsHost.append(h('div', { class: 'row bt-opt' }, h('span', { class: `bt-dot c-${o.color}` }), n, c, g,
           h('button', { class: 'icon-btn', type: 'button', 'aria-label': `Retirer l’option ${i + 1}`, onClick: () => { opts.splice(i, 1); drawOptions(); } }, icon('x', 14))));
       });
-      optionsHost.append(h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onClick: () => { opts.push({ name: '', color: 'gray' }); drawOptions(); } }, icon('plus', 14), 'Ajouter une option'));
+      optionsHost.append(h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onClick: () => { opts.push({ name: '', color: 'gray', group: 'doing' }); drawOptions(); } }, icon('plus', 14), 'Ajouter une option'));
     };
-    type.addEventListener('change', () => { showFormula(); showLinked(); if (type.value === 'status' && !opts.length) opts = [{ name: 'À faire', color: 'gray' }, { name: 'En cours', color: 'blue' }, { name: 'Terminé', color: 'green' }]; drawOptions(); });
+    type.addEventListener('change', () => { showFormula(); showLinked(); if (type.value === 'status' && !opts.length) opts = [{ name: 'À faire', color: 'gray', group: 'todo' }, { name: 'En cours', color: 'blue', group: 'doing' }, { name: 'Terminé', color: 'green', group: 'done' }]; drawOptions(); });
     drawOptions();
     showFormula();
     showLinked();
@@ -736,7 +744,7 @@ export function mountBase(el, { baseId, viewId = null, embedded = false, crumbsE
       ...(isRollup() && relations.length ? { config: { relationId: rollRel.value, targetPropertyId: rollProp.value || null, fn: rollFn.value || 'count' } } : {}),
       // Préfixe : envoyé à la création, puis seulement s'il change.
       ...(type.value === 'unique_id' && (!existing || prefix.value.trim() !== (existing.config?.prefix ?? '')) ? { config: prefix.value.trim() ? { prefix: prefix.value.trim() } : {} } : {}),
-      ...(hasOptions() ? { options: opts.filter((o) => o.name.trim()).map((o) => ({ ...(o.id ? { id: o.id } : {}), name: o.name.trim(), color: o.color })) } : {}),
+      ...(hasOptions() ? { options: opts.filter((o) => o.name.trim()).map((o) => ({ ...(o.id ? { id: o.id } : {}), name: o.name.trim(), color: o.color, ...(type.value === 'status' && STATUS_GROUPS[o.group] ? { group: o.group } : {}) })) } : {}),
     });
     // Le message d'erreur s'affiche près du champ et est annoncé aux lecteurs d'écran ; le focus y revient.
     const showError = (msg) => { errorEl.textContent = msg; errorEl.hidden = false; if (isFormula()) formula.focus(); else toast(msg, { kind: 'error' }); };
@@ -1132,7 +1140,7 @@ export function mountBase(el, { baseId, viewId = null, embedded = false, crumbsE
     ]);
   }
 
-  // ---- Progression : lignes terminées (dernière option du statut, ou case cochée), recalculée après chaque écriture ----
+  // ---- Progression : lignes terminées (option du groupe « terminé » du statut, ou case cochée), recalculée après chaque écriture ----
   function progressEl() {
     const pr = data.progress;
     if (!pr) return null;
@@ -1140,9 +1148,9 @@ export function mountBase(el, { baseId, viewId = null, embedded = false, crumbsE
     let done = pr.done;
     let total = pr.total;
     if (p && (p.type === 'status' || p.type === 'checkbox')) {
-      const lastOpt = p.type === 'status' ? p.options.at(-1)?.id : undefined;
+      const doneIds = doneOptionIds(p);
       total = data.rows.length;
-      done = data.rows.filter((r) => (p.type === 'status' ? lastOpt !== undefined && r.values[p.id] === lastOpt : r.values[p.id] === true)).length;
+      done = data.rows.filter((r) => (p.type === 'status' ? doneIds.includes(r.values[p.id]) : r.values[p.id] === true)).length;
     }
     if (!total) return null;
     const pct = Math.round((done / total) * 100);
@@ -1183,8 +1191,18 @@ export function mountBase(el, { baseId, viewId = null, embedded = false, crumbsE
     baseId: id, data, rows, config: c, canWrite: canWrite(), laneShown, pageSize,
     display, openBtn, editCell, commit, announce, rowButtons, runButton, removeRow, addRow,
     focusCard: (rowId) => { pendingFocus = { rowId, card: true }; },
+    focusLane: (key) => { pendingFocus = { lane: key }; },
+    saveOptions, setConfig,
     rerender: () => render(),
   });
+  /** Options de la colonne de rangement modifiées depuis le Kanban (renommer, couleur, groupe, ordre, ajout, suppression). */
+  async function saveOptions(p, options, message) {
+    lastOwnWrite = Date.now();
+    try { await api.patch(`/bases/${id}/properties/${p.id}`, { options }); } catch (err) { pendingFocus = null; fail(err); await load(true); return false; }
+    announce(message);
+    await load(true);
+    return true;
+  }
   const viewCtx = { properties: props, config, setConfig };
 
   function render() {
@@ -1356,6 +1374,12 @@ export function mountBase(el, { baseId, viewId = null, embedded = false, crumbsE
       const card = body.querySelector(`li[data-row="${pendingFocus.rowId}"]`);
       pendingFocus = null;
       /** @type {HTMLElement | null} */ (card?.querySelector('.bt-card-name') ?? card?.querySelector('.bt-card-menu'))?.focus();
+    } else if (pendingFocus?.lane !== undefined && !editing) {
+      // Kanban : menu de la colonne concernée, sinon « Ajouter un statut ».
+      const key = pendingFocus.lane;
+      pendingFocus = null;
+      const btns = /** @type {HTMLElement[]} */ ([...body.querySelectorAll('[data-lane-menu]')]);
+      (btns.find((b) => b.dataset.laneMenu === key) ?? btns.find((b) => b.dataset.laneMenu === '+'))?.focus();
     } else if (pendingFocus && !editing) {
       const target = [...body.querySelectorAll(`tr[data-row="${pendingFocus.rowId}"] .bt-cell-btn, li[data-row="${pendingFocus.rowId}"] .bt-card-name`)].find((b) => !b.dataset.prop || b.dataset.prop === pendingFocus.propId);
       pendingFocus = null;
