@@ -689,6 +689,18 @@ describe('Kanban et bloc intégré', () => {
     expect(after.every((v) => v.config.type === 'table' && v.config.groupBy === undefined)).toBe(true);
   });
 
+  it('groupes de statut : déduits à la création, conservés, ajout en dernier non « terminé »', async () => {
+    const { ed, id, status, multi } = await board();
+    type P = { id: string; options: { id: string; name: string; color: string; group?: string }[] };
+    const opts = (status as unknown as P).options;
+    expect(opts.map((o) => o.group)).toEqual(['todo', 'doing', 'done']);
+    const url = `/api/v3/bases/${id}/properties/${status.id}`;
+    const patched = (await call(ed, 'PATCH', url, { options: [...opts.map(({ id: oid, name, color }) => ({ id: oid, name, color })), { name: 'Annulé' }] })).json() as P;
+    expect(patched.options.map((o) => o.group)).toEqual(['todo', 'doing', 'done', 'doing']);
+    expect((await call(ed, 'PATCH', url, { options: [{ name: 'x', group: 'fini' }] })).statusCode).toBe(400);
+    expect((await call(ed, 'PATCH', `/api/v3/bases/${id}/properties/${multi.id}`, { options: [{ name: 'a', group: 'done' }] })).statusCode).toBe(400);
+  });
+
   it('colonnes des cartes : Kanban seulement, colonnes de la base, sans doublon ; retirées avec la colonne, remappées à la duplication', async () => {
     const { ed, id, status, multi, txt } = await board();
     expect((await post(ed, id, { type: 'table', cardFields: [txt] })).statusCode).toBe(400);

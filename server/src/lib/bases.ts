@@ -63,12 +63,21 @@ const WITH_OPTIONS = new Set<PropertyType>(['select', 'multi_select', 'status'])
 const optionId = () => randomBytes(5).toString('hex');
 const OPTION_ID = /^[0-9a-f]{10}$/;
 
+/** Groupes d'une option de Statut : c'est le groupe `done` qui dit « terminé ». */
+export const STATUS_GROUPS = ['todo', 'doing', 'done'] as const;
+export type StatusGroup = typeof STATUS_GROUPS[number];
+
 export const optionSchema = z.object({
   id: z.string().regex(OPTION_ID).optional(),
   name: z.lazy(() => cleanName(40)),
   color: z.enum(OPTION_COLORS).default('gray'),
+  group: z.enum(STATUS_GROUPS).optional(),
 });
-export interface Option { id: string; name: string; color: typeof OPTION_COLORS[number] }
+export interface Option { id: string; name: string; color: typeof OPTION_COLORS[number]; group?: StatusGroup }
+
+/** Groupe d'une option : celui enregistré ; sinon (bases antérieures) déduit de sa place, la dernière étant « terminé ». */
+export const statusGroup = (options: Option[], i: number): StatusGroup =>
+  options[i]?.group ?? (i === options.length - 1 ? 'done' : i === 0 ? 'todo' : 'doing');
 
 
 
@@ -178,7 +187,7 @@ function normalizeOptions(type: PropertyType, input: z.input<typeof optionSchema
   const known = new Set((keep ?? []).map((o) => o.id));
   const names = new Set<string>();
   const ids = new Set<string>();
-  return list.map((o) => {
+  const out: Option[] = list.map((o) => {
     const parsed = optionSchema.parse(o);
     const key = parsed.name.toLocaleLowerCase('fr');
     if (names.has(key)) throw new HttpError(400, `Option en double : ${parsed.name}`);
@@ -188,8 +197,14 @@ function normalizeOptions(type: PropertyType, input: z.input<typeof optionSchema
     if (id && !known.has(id)) id = undefined;
     if (!id || ids.has(id)) id = optionId();
     ids.add(id);
-    return { id, name: parsed.name, color: parsed.color };
+    if (parsed.group && type !== 'status') throw new HttpError(400, 'Seule une colonne Statut range ses options par groupe');
+    return { id, name: parsed.name, color: parsed.color, ...(parsed.group ? { group: parsed.group } : {}) };
   });
+  if (type !== 'status') return out;
+  // Chaque option d'un Statut a un groupe : celui fourni, sinon celui qu'elle avait. Une option ajoutée à une colonne existante
+  // est « en cours » (elle ne devient pas « terminé » parce qu'elle est en dernier) ; à la création, le groupe suit la place.
+  const before = new Map((keep ?? []).map((o, i, all) => [o.id, statusGroup(all, i)]));
+  return out.map((o, i) => ({ ...o, group: o.group ?? before.get(o.id) ?? (keep?.length ? 'doing' : statusGroup(out, i)) }));
 }
 
 /**
