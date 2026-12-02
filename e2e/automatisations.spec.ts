@@ -30,7 +30,8 @@ async function setWebhooks(browser: Browser, on: boolean) {
 const panel = (page: Page) => page.getByRole('dialog', { name: /^Automatisations de/ });
 
 async function openPanel(page: Page) {
-  await page.getByRole('button', { name: 'Automatisations' }).click();
+  await page.getByRole('button', { name: 'Plus d’actions' }).click();
+  await page.getByRole('menuitem', { name: 'Automatisations' }).click();
   await expect(panel(page).getByRole('button', { name: 'Nouvelle automatisation' })).toBeVisible();
 }
 

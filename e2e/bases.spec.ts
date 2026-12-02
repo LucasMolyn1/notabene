@@ -97,7 +97,12 @@ test('créer une base, ses colonnes et ses lignes, filtrer, trier, exporter', as
   await expect(page.locator('tbody tr')).toHaveCount(1);
 
   // Export CSV.
-  const csv = await page.request.get(await page.getByRole('link', { name: /CSV/ }).getAttribute('href') as string);
+  // Export CSV : dans le menu « Plus » ; le fichier se lit à la même adresse que l'entrée du menu.
+  await page.getByRole('button', { name: 'Plus d’actions' }).click();
+  await expect(page.getByRole('menuitem', { name: 'Exporter en CSV' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  const baseId = new URL(page.url()).pathname.split('/').pop()!.slice(-12);
+  const csv = await page.request.get(`/api/v3/bases/${baseId}/export`);
   expect(csv.status()).toBe(200);
   expect(await csv.text()).toContain('Tournevis');
 

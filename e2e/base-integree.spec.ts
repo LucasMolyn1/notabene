@@ -77,7 +77,7 @@ test('insérer une base par « / », la modifier depuis le bloc sans toucher au 
   await expect(block(page)).toHaveCount(1);
 
   // Nouvelle ligne depuis le bloc, puis panneau latéral : propriétés modifiables sans quitter la page.
-  await block(page).getByRole('button', { name: 'Nouvelle ligne' }).click();
+  await block(page).locator('.bb-toolbar').getByRole('button', { name: 'Nouvelle ligne' }).click();
   await expect(block(page).locator('tbody tr')).toHaveCount(2);
   await block(page).getByRole('button', { name: 'Ouvrir Ligne A modifiée dans un panneau' }).click();
   const panel = page.getByRole('dialog', { name: 'Ligne A modifiée' });

@@ -1389,8 +1389,7 @@ ul.table { list-style: none; margin: 0; padding: 0; }
 .bt-scroll::-webkit-scrollbar-thumb, .bt-board::-webkit-scrollbar-thumb { background: var(--control-border); border-radius: 6px; border: 3px solid var(--bg-soft); }
 .bt-scroll::-webkit-scrollbar-corner { background: var(--bg-soft); }
 @supports not selector(::-webkit-scrollbar) { .bt-scroll, .bt-board { scrollbar-color: var(--control-border) var(--bg-soft); } }
-/* Barre d'outils : « Nouvelle ligne » en haut ; menu « Plus » réservé au téléphone (voir plus bas). */
-.bt-more { display: none; }
+/* Barre d'outils : Filtrer, Trier, « Nouvelle ligne » ; le reste dans « Plus » (tout y passe sur téléphone, voir plus bas). */
 .bt-check input:disabled { cursor: default; }
 .bt-table { border-collapse: separate; border-spacing: 0; width: 100%; font-size: 14px; }
 .bt-th { position: sticky; top: 0; z-index: 2; background: var(--bg-soft); border-bottom: 1px solid var(--border-strong); border-right: 1px solid var(--border); text-align: left; font-weight: 600; min-width: 140px; padding: 0; white-space: nowrap; }
@@ -1410,6 +1409,19 @@ td.bt-cell:not(:has(.bt-cell-btn)) { padding: 4px 10px; overflow: hidden; text-o
 .bt-check input { width: 16px; height: 16px; accent-color: var(--accent); }
 .bt-t-number .bt-cell-btn { justify-content: flex-end; font-variant-numeric: tabular-nums; }
 .bt-input { height: 34px; width: 100%; min-width: 120px; border-radius: 0; }
+/* Largeur de colonne : poignée sur le bord droit de l'en-tête (glisser, ou flèches au clavier). */
+.bt-resize { position: absolute; top: 0; right: -4px; bottom: 0; z-index: 2; width: 8px; cursor: col-resize; touch-action: none; }
+.bt-resize::after { content: ''; position: absolute; top: 4px; bottom: 4px; left: 3px; width: 2px; border-radius: 1px; background: transparent; }
+.bt-resize:hover::after, .bt-resize.active::after, .bt-resize:focus-visible::after { background: var(--accent); }
+.bt-resize:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.bt-th:last-child .bt-resize { right: 0; }
+/* Retour à la ligne : le texte long s'affiche en entier, sauts de ligne compris. */
+.bt-wrapped .bt-cell-btn, td.bt-wrapped:not(:has(.bt-cell-btn)), .bt-wrapped .bt-tree-text { white-space: pre-wrap; overflow-wrap: anywhere; text-overflow: clip; }
+.bt-wrapped .bt-cell-btn { align-items: flex-start; }
+td.bt-wrapped { vertical-align: top; }
+/* Saisie d'un texte : zone de plusieurs lignes posée par-dessus la cellule. */
+.bt-editing:not(.bt-cell:first-child) { position: relative; }
+.bt-textarea { position: absolute; top: 0; left: 0; z-index: 6; width: max(100%, 280px); max-width: min(480px, 90vw); height: auto; min-height: 100%; padding: 6px 10px; line-height: 1.4; resize: vertical; border-radius: 4px; box-shadow: var(--shadow); }
 .bt-link { color: var(--accent-text); text-decoration: underline; text-underline-offset: 2px; }
 .bt-person::before { content: ''; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--text-3); margin-right: 6px; }
 .bt-badges { display: inline-flex; gap: 4px; flex-wrap: nowrap; }
@@ -1690,6 +1702,7 @@ button.tl-name:hover { background: var(--hover); }
 .bb-view > :not(.bt-scroll) { padding: 6px; }
 .bb-view > .bt-board { padding: 8px; }
 .bb-foot { margin-top: 6px; }
+.bb-foot-actions { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
 .base-block ul { padding-left: 0; }
 .base-block li + li { margin-top: 0; }
 /* Le style des tableaux de texte (.prose table) ne s'applique pas au tableau de la base. */

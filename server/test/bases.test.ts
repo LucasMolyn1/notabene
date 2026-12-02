@@ -719,6 +719,30 @@ describe('Kanban et bloc intégré', () => {
     expect((await kanban()).config.cardFields).toEqual([txt]);
   });
 
+  it('largeurs et retour à la ligne : tableau seulement, colonnes de la base, bornes ; retirés avec la colonne, remappés à la duplication', async () => {
+    const { ed, id, status, multi, txt } = await board();
+    expect((await post(ed, id, { type: 'kanban', groupBy: status.id, widths: { [txt]: 200 } })).statusCode).toBe(400);
+    expect((await post(ed, id, { type: 'kanban', groupBy: status.id, wrap: [txt] })).statusCode).toBe(400);
+    expect((await post(ed, id, { type: 'table', widths: { fantome: 200 } })).statusCode).toBe(400);
+    expect((await post(ed, id, { type: 'table', wrap: ['fantome'] })).statusCode).toBe(400);
+    expect((await post(ed, id, { type: 'table', widths: { [txt]: 79 } })).statusCode).toBe(400);
+    expect((await post(ed, id, { type: 'table', widths: { [txt]: 801 } })).statusCode).toBe(400);
+    expect((await post(ed, id, { type: 'table', widths: { [txt]: 120.5 } })).statusCode).toBe(400);
+    expect((await post(ed, id, { type: 'table', wrap: [txt, txt] })).statusCode).toBe(400);
+    expect((await post(ed, id, { type: 'table', widths: { [txt]: 320, [multi.id]: 80 }, wrap: [txt, multi.id] })).statusCode).toBe(201);
+    type V = { config: { type: string; widths?: Record<string, number>; wrap?: string[] } };
+    const table = () => get(ed, id).then((b) => (b.views as V[]).find((v) => v.config.wrap)!);
+    expect((await table()).config).toMatchObject({ widths: { [txt]: 320, [multi.id]: 80 }, wrap: [txt, multi.id] });
+    const dup = (await call(ed, 'POST', `/api/v3/pages/${id}/duplicate`)).json() as { id: string };
+    const copy = await get(ed, dup.id);
+    const copyMulti = copy.properties.find((p) => p.name === 'Tags')!.id;
+    const copyTxt = copy.properties[0]!.id;
+    expect((copy.views as V[]).find((v) => v.config.wrap)!.config).toMatchObject({ widths: { [copyTxt]: 320, [copyMulti]: 80 }, wrap: [copyTxt, copyMulti] });
+    expect((await call(ed, 'DELETE', `/api/v3/bases/${id}/properties/${multi.id}`)).statusCode).toBe(204);
+    expect((await table()).config).toMatchObject({ widths: { [txt]: 320 }, wrap: [txt] });
+    expect((await table()).config.widths).toEqual({ [txt]: 320 });
+  });
+
   it('colonnes masquées : Kanban seulement, options de la colonne de rangement, sans doublon ; nettoyées, conservées à la duplication', async () => {
     const { ed, id, status, txt } = await board();
     type O = { id: string; name: string; color: string; group?: string };

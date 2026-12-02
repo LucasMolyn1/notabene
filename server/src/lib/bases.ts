@@ -85,6 +85,9 @@ export const statusGroup = (options: Option[], i: number): StatusGroup =>
 export const FILTER_OPS = ['contains', 'eq', 'neq', 'gt', 'lt', 'empty', 'notempty'] as const;
 /** Colonnes montrées au plus sur une carte de Kanban. */
 export const MAX_CARD_FIELDS = 8;
+/** Tableau : bornes de la largeur d'une colonne réglée par glissement (pixels). */
+export const MIN_COL_WIDTH = 80;
+export const MAX_COL_WIDTH = 800;
 export const VIEW_TYPES = ['table', 'kanban', 'timeline', 'calendar', 'chart'] as const;
 export const TIMELINE_SCALES = ['day', 'week', 'month', 'quarter'] as const;
 export const CALENDAR_MODES = ['month', 'week'] as const;
@@ -125,6 +128,10 @@ export const viewConfigSchema = z.object({
   cardFields: z.array(z.string().max(40)).max(MAX_CARD_FIELDS).optional(),
   // `kanban` : colonnes masquées dans cette vue (identifiants d'options de `groupBy` ; chaîne vide : « Sans valeur »).
   hiddenGroups: z.array(z.union([z.literal(''), z.string().regex(OPTION_ID)])).max(MAX_OPTIONS + 1).optional(),
+  // `table` : largeur des colonnes en pixels (identifiant de colonne -> largeur) et colonnes dont le texte revient à la ligne.
+  widths: z.record(z.string().max(40), z.number().int().min(MIN_COL_WIDTH).max(MAX_COL_WIDTH))
+    .refine((o) => Object.keys(o).length <= MAX_PROPERTIES, 'Trop de largeurs de colonnes').optional(),
+  wrap: z.array(z.string().max(40)).max(MAX_PROPERTIES).optional(),
 }).strict();
 export type ViewConfig = z.output<typeof viewConfigSchema>;
 
@@ -483,6 +490,9 @@ function remapView(c: ViewConfig, map: (id: string) => string | undefined): View
     ...(type === 'kanban' && c.cardFields ? { cardFields: ids(c.cardFields) } : {}),
     // Identifiants d'options : conservés tels quels à la duplication (les options sont recopiées avec leurs identifiants).
     ...(type === 'kanban' && c.hiddenGroups ? { hiddenGroups: c.hiddenGroups } : {}),
+    // Tableau : largeurs et retour à la ligne des colonnes qui existent encore (ou leurs copies).
+    ...(type === 'table' && c.widths ? { widths: Object.fromEntries(Object.entries(c.widths).flatMap(([k, w]) => { const m = map(k); return m ? [[m, w]] : []; })) } : {}),
+    ...(type === 'table' && c.wrap ? { wrap: ids(c.wrap) } : {}),
   };
 }
 
@@ -1128,6 +1138,7 @@ export function checkViewConfig(db: DB, baseId: string, config: ViewConfig): Vie
   const ids = new Set(props.map((p) => p.id));
   const all = [
     ...config.sort.map((s) => s.propertyId), ...config.filters.map((f) => f.propertyId), ...config.hidden, ...(config.cardFields ?? []),
+    ...Object.keys(config.widths ?? {}), ...(config.wrap ?? []),
     ...[config.groupBy, config.colorBy, config.dateId, config.endId, config.valueId].filter((x): x is string => x !== undefined),
   ];
   if (all.some((id) => !ids.has(id))) throw new HttpError(400, 'La vue cite une colonne inconnue');
@@ -1165,6 +1176,8 @@ export function checkViewConfig(db: DB, baseId: string, config: ViewConfig): Vie
     const known = new Set(props.find((x) => x.id === config.groupBy)?.options.map((o) => o.id));
     if (config.hiddenGroups.some((g) => g !== '' && !known.has(g))) throw new HttpError(400, 'La vue masque une option inconnue');
   }
+  if ((config.widths !== undefined || config.wrap !== undefined) && config.type !== 'table') throw new HttpError(400, 'Largeurs et retour à la ligne ne concernent que le tableau');
+  if (config.wrap && new Set(config.wrap).size !== config.wrap.length) throw new HttpError(400, 'Une colonne est citée deux fois pour le retour à la ligne');
   if (config.type !== 'timeline' && (config.scale !== undefined || config.colorBy !== undefined)) throw new HttpError(400, 'Échelle et couleur ne concernent que la chronologie');
   if (config.type === 'calendar') {
     // Début : une colonne Date ou Plage de dates ; une plage porte sa propre fin (pas de colonne de fin en plus).
@@ -1193,6 +1206,8 @@ export function checkViewConfig(db: DB, baseId: string, config: ViewConfig): Vie
     sort: config.sort, filters: config.filters, hidden: config.hidden,
     ...(config.cardFields !== undefined ? { cardFields: config.cardFields } : {}),
     ...(config.hiddenGroups !== undefined ? { hiddenGroups: config.hiddenGroups } : {}),
+    ...(config.widths !== undefined ? { widths: config.widths } : {}),
+    ...(config.wrap !== undefined ? { wrap: config.wrap } : {}),
   };
 }
 
