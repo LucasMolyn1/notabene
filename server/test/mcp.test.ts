@@ -641,6 +641,46 @@ describe('serveur MCP : parité avec l’ancien connecteur Python', () => {
     expect(db.prepare("SELECT 1 FROM spaces WHERE name = 'Intrus'").get()).toBeUndefined();
   });
 
+  it('édition fine : texte remplacé sans perdre la mise en forme, insertion après un titre, document JSON', async () => {
+    const editor = await token('editor', ['read', 'write']);
+    const reader = await token('reader', ['read']);
+    const page = data(await tool(editor, 'create_page', { spaceId: publicSpace(), title: 'Édition fine', text: '# Intro\n\nle **gros** chat et le chien\n\n## Suite\n\nfin' })) as { id: string };
+    const md = async () => text(await tool(editor, 'get_page', { id: page.id }));
+    // À cheval sur deux mises en forme ; nombre d'occurrences vérifié avant toute écriture.
+    expect(failed(await tool(editor, 'edit_page_text', { id: page.id, find: 'le ', replace: 'un ' }))).toBe(true);
+    expect(failed(await tool(editor, 'edit_page_text', { id: page.id, find: 'chien', replace: 'a\nb' }))).toBe(true);
+    await tool(editor, 'edit_page_text', { id: page.id, find: 'gros chat', replace: 'petit lynx' });
+    expect(await md()).toContain('le **petit lynx** et le chien');
+    await tool(editor, 'edit_page_text', { id: page.id, find: 'le ', replace: 'un ', count: 2 });
+    expect(await md()).toContain('un **petit lynx** et un chien');
+    await tool(editor, 'insert_markdown', { id: page.id, text: 'après le titre', afterHeading: 'suite' });
+    await tool(editor, 'insert_markdown', { id: page.id, text: 'en tête' });
+    expect(await md()).toMatch(/en tête[\s\S]*Intro[\s\S]*Suite[\s\S]*après le titre[\s\S]*fin/);
+    expect(failed(await tool(editor, 'insert_markdown', { id: page.id, text: 'x', afterHeading: 'Absent' }))).toBe(true);
+
+    const doc = data(await tool(editor, 'get_page_json', { id: page.id })) as { version: number; content: { type: string; content: unknown[] } };
+    const content = { type: 'doc', content: [...doc.content.content, { type: 'paragraph', content: [{ type: 'text', text: 'ajout JSON' }] }] };
+    expect(failed(await tool(editor, 'update_page_json', { id: page.id, expectedVersion: doc.version + 5, content }))).toBe(true);
+    expect(failed(await tool(editor, 'update_page_json', { id: page.id, content }))).toBe(true); // version obligatoire
+    const unknown = { type: 'doc', content: [...content.content, { type: 'inconnu' }] };
+    expect(failed(await tool(editor, 'update_page_json', { id: page.id, expectedVersion: doc.version, content: unknown }))).toBe(true);
+    expect(failed(await tool(editor, 'update_page_json', { id: page.id, expectedVersion: doc.version, content }))).toBe(false);
+    expect(await md()).toContain('ajout JSON');
+    expect(failed(await tool(editor, 'edit_page_text', { id: page.id, find: 'fin', replace: 'x', expectedVersion: doc.version }))).toBe(true); // périmée
+
+    // Refus : lecteur (outil absent), jeton sans write, espace privé.
+    const readOnly = await token('editor', ['read']);
+    const admin = await token('admin', ['read', 'write', 'admin']);
+    const secret = (await app.inject({ method: 'POST', url: '/api/v3/pages', headers: admin, payload: { spaceId: privateSpace(), title: 'Secret fin' } })).json() as { id: string };
+    const writes = [['update_page_json', { expectedVersion: 1, content }], ['edit_page_text', { find: 'fin', replace: 'x' }], ['insert_markdown', { text: 'intrus' }]] as const;
+    for (const [name, args] of writes) {
+      expect((await tool(reader, name, { id: page.id, ...args })).error?.code, name).toBe(-32602);
+      expect((await tool(readOnly, name, { id: page.id, ...args })).error?.code, name).toBe(-32602);
+      expect(failed(await tool(editor, name, { id: secret.id, ...args })), name).toBe(true);
+    }
+    expect(failed(await tool(editor, 'get_page_json', { id: secret.id }))).toBe(true);
+  });
+
   it('create_space avec un jeton admin ; ask_docs signale une IA non configurée', async () => {
     const admin = await token('admin', ['read', 'write', 'admin', 'ai']);
     const made = data(await tool(admin, 'create_space', { name: 'Espace MCP', description: 'via MCP' })) as { id: string; name: string; visibility: string };

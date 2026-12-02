@@ -49,6 +49,9 @@ Claude Desktop parle MCP en stdio : un petit lanceur relaie vers `https://votre-
 | `get_page`, `get_page_info` | read | contenu en Markdown ; informations sans contenu (dont `version`) |
 | `create_page` | write | crée une page à partir de Markdown |
 | `update_page`, `append_to_page` | write | titre, icône, texte : ajouté à la fin (par défaut) ou remplacé (`replace`, avec `expectedVersion`) |
+| `get_page_json` | read | document complet (JSON TipTap) et `version` |
+| `update_page_json` | write | remplace le document ; `expectedVersion` obligatoire, nettoyage identique à l'éditeur |
+| `edit_page_text`, `insert_markdown` | write | remplacement exact d'un passage (`count`) ; Markdown inséré au début ou après un titre (`afterHeading`) |
 | `move_page` | write | sous une autre page, à la racine ou vers un autre espace (changer d'espace change qui peut lire la page) |
 | `duplicate_page`, `copy_page` | write | dupliquer dans le même espace ; copier avec les sous-pages vers un espace |
 | `trash_page`, `restore_page`, `list_trash` | write | corbeille |
