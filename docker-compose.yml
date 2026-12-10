@@ -33,7 +33,7 @@ services:
 
   drawio:
     # Tag + digest : le tag seul peut être déplacé. Dependabot (docker-compose) met les deux à jour.
-    image: jgraph/drawio:32.6.10@sha256:44e9e4b43d92a0704ee67da3dcf0966272ce95543cd135025ff05515e1dfaa9c
+    image: jgraph/drawio:32.8.0@sha256:c1f97fa58e3340b4ef6be808b64cbd112aa1e433fcf8e6c66f32606fbb4efcc0
     restart: unless-stopped
     ports:
       - "${DRAWIO_BIND:-127.0.0.1}:${DRAWIO_PORT:-8081}:8080"
